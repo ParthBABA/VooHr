@@ -149,6 +149,10 @@ Requires these env vars (see `.env.example`):
 Register the webhook URL `https://<your-domain>/api/whatsapp/webhook` (GET =
 verification, POST = message events) in the Meta developer console.
 
+Run `python scripts/check_whatsapp_config.py` to check whether the configured
+number is a Meta test or production number and to validate the OTP template.
+Run this after changing env vars or going live.
+
 ## Reminder scheduler (self-hosted, in-process)
 
 Meeting-reminder generation runs automatically **inside the web process** via
