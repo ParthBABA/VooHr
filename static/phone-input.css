@@ -1,0 +1,158 @@
+﻿/* phone-input.css - country code picker */
+.phone-input-wrap {
+  position: relative;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: stretch;
+  width: 100%;
+  min-width: 0;
+}
+.phone-input-wrap .phone-country-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0 0.85rem;
+  min-height: 44px;
+  border: 1px solid var(--s-border, var(--border, #cfd6e4));
+  border-right: 0;
+  border-radius: 6px 0 0 6px;
+  background: var(--s-bg-nested, var(--surface, #fff));
+  color: var(--s-text, var(--ivory, #1d2433));
+  font: inherit;
+  font-size: 0.85rem;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 0.2s, box-shadow 0.2s, background 0.2s;
+}
+.phone-input-wrap .phone-country-btn:hover {
+  background: var(--s-bg-nested-hover, var(--surface-hover, #f6f8fb));
+}
+.phone-input-wrap .phone-country-btn:focus-visible,
+.phone-input-wrap .phone-country-search:focus-visible {
+  outline: 2px solid var(--s-accent, var(--amber, #e09a3e));
+  outline-offset: -1px;
+  z-index: 2;
+}
+.phone-country-flag { font-size: 1.05rem; line-height: 1; }
+.phone-country-dial { font-weight: 600; font-size: 0.82rem; letter-spacing: 0.01em; }
+.phone-country-caret { color: var(--s-text-muted, #6b7280); display: inline-flex; align-items: center; }
+
+.phone-input-wrap .phone-national-input.form-input,
+.phone-input-wrap input.phone-national-input {
+  border-radius: 0 6px 6px 0 !important;
+  border-left: 1px solid var(--s-border, var(--border, #cfd6e4)) !important;
+  min-width: 0;
+  width: 100%;
+  min-height: 44px;
+}
+
+/* Single-field focus ring */
+.phone-input-wrap:focus-within .phone-country-btn,
+.phone-input-wrap.is-open .phone-country-btn {
+  border-color: var(--s-accent, var(--amber, #e09a3e));
+  box-shadow: 0 0 0 3px var(--s-accent-soft, var(--amber-soft, rgba(224,154,62,0.14)));
+  z-index: 2;
+}
+.phone-input-wrap:focus-within .phone-national-input,
+.phone-input-wrap.is-open .phone-national-input {
+  border-color: var(--s-accent, var(--amber, #e09a3e)) !important;
+  box-shadow: 0 0 0 3px var(--s-accent-soft, var(--amber-soft, rgba(224,154,62,0.14)));
+  z-index: 1;
+}
+.phone-input-wrap:focus-within .phone-country-btn { border-right-color: var(--s-accent, var(--amber, #e09a3e)); }
+
+/* Dropdown */
+.phone-country-dropdown {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  width: min(320px, 100vw - 2rem);
+  max-width: 100%;
+  z-index: 50;
+  background: var(--s-bg, var(--ink, #161a22));
+  border: 1px solid var(--s-border, var(--border, #2a3140));
+  border-radius: 8px;
+  box-shadow: 0 10px 30px rgba(0,0,0,0.22);
+  overflow: hidden;
+}
+.phone-country-search-wrap {
+  padding: 0.5rem;
+  border-bottom: 1px solid var(--s-border, var(--border, #2a3140));
+  background: var(--s-bg, var(--ink, #161a22));
+}
+.phone-country-search {
+  width: 100%;
+  min-height: 40px;
+  padding: 0.55rem 0.75rem;
+  border-radius: 6px;
+  border: 1px solid var(--s-border, var(--border, #2a3140));
+  background: var(--s-bg-nested, var(--surface, #0f131a));
+  color: var(--s-text, var(--ivory, #f3f4f6));
+  font: inherit;
+  font-size: 0.84rem;
+}
+.phone-country-search::placeholder { color: var(--s-text-faint, #8a93a3); }
+.phone-country-list {
+  list-style: none;
+  margin: 0;
+  padding: 0.25rem 0;
+  max-height: 260px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.phone-country-option {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  min-height: 44px;
+  padding: 0.55rem 0.75rem;
+  cursor: pointer;
+  color: var(--s-text, var(--ivory, #f3f4f6));
+  font-size: 0.84rem;
+}
+.phone-country-option:hover,
+.phone-country-option.is-active {
+  background: var(--s-accent-soft, var(--amber-soft, rgba(224,154,62,0.14)));
+}
+.phone-country-option.is-selected .phone-country-option-name { font-weight: 600; }
+.phone-country-option-flag { width: 1.4rem; text-align: center; flex: 0 0 auto; }
+.phone-country-option-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.phone-country-option-dial { color: var(--s-text-muted, #9aa3b2); font-variant-numeric: tabular-nums; flex: 0 0 auto; }
+.phone-country-empty { padding: 0.9rem 0.75rem; color: var(--s-text-muted, #9aa3b2); font-size: 0.83rem; }
+
+/* Settings page layout integration: keep Send code button aligned */
+.st-form-row .phone-input-wrap { min-width: 0; }
+
+/* Dashboard/add-employee form integration */
+.panel-body .phone-input-wrap .phone-country-btn {
+  background: var(--surface);
+  border-color: var(--border);
+  color: var(--ivory);
+}
+.panel-body .phone-input-wrap .phone-country-search {
+  background: var(--surface);
+  border-color: var(--border);
+  color: var(--ivory);
+}
+.panel-body .phone-country-dropdown {
+  background: var(--ink);
+  border-color: var(--border);
+}
+.panel-body .phone-country-option { color: var(--ivory); }
+.panel-body .phone-country-option-dial { color: var(--ivory-dim); }
+
+/* Light theme tweaks rely on existing vars; ensure dropdown readable */
+html[data-theme="light"] .phone-country-dropdown {
+  background: var(--s-bg, #fff);
+  box-shadow: 0 10px 30px rgba(0,0,0,0.10);
+}
+html[data-theme="light"] .panel-body .phone-country-dropdown {
+  background: #fff;
+}
+
+@media (max-width: 520px) {
+  .phone-country-dropdown { width: 100%; }
+  .phone-input-wrap .phone-country-btn { padding: 0 0.65rem; }
+  .phone-country-dial { font-size: 0.8rem; }
+}

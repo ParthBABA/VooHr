@@ -9,8 +9,10 @@
 <script src="/ui-feedback.js"></script>
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="settings-v2.css">
+<link rel="stylesheet" href="/phone-input.css">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.5/gsap.min.js" defer></script>
 <script src="/csrf.js" defer></script>
+<script src="/phone-input.js"></script>
 </head>
 <body class="settings-page">
 <div id="page-skeleton" class="page-skeleton" aria-hidden="true"><div class="page-skeleton-spinner"></div></div>
@@ -500,7 +502,7 @@ function maybeSyncTimezone(meData) {
 
               <div class="st-int__actions">
                 <div class="st-form-row">
-                  <input type="tel" class="form-input" id="waPhoneInput" placeholder="+1 555 123 4567" autocomplete="tel">
+                  <input type="tel" class="form-input" id="waPhoneInput" placeholder="79835 82371" autocomplete="tel-national" data-default-country="IN">
                   <button class="btn btn-primary" id="waSendCodeBtn" type="button">Send code</button>
                 </div>
                 <div class="field-error" id="waPhoneError"></div>
@@ -1246,6 +1248,7 @@ function clearFieldError(input){
   var msgEl = document.getElementById('waPhoneMsg');
   var errEl = document.getElementById('waPhoneError');
   var currentPhone = '';
+  var phonePicker = window.PhoneInput && window.PhoneInput.mount(phoneInp, { defaultCountry: 'IN' });
 
   function setMsg(text, isError){
     if (!msgEl) return;
@@ -1256,10 +1259,22 @@ function clearFieldError(input){
     if (!errEl) return;
     errEl.textContent = text || '';
   }
+  function formatSaved(phoneDigits) {
+    if (phonePicker && window.PhoneInput && window.PhoneInput._detectFromFullNumber) {
+      var m = window.PhoneInput._detectFromFullNumber(phoneDigits);
+      if (m) return '+' + m.country.dial + ' ' + (m.national.replace(/(\d{5})(?=\d)/g, '$1 ').trim());
+    }
+    return phoneDigits || '';
+  }
+  function syncSendState() {
+    if (!sendBtn) return;
+    var valid = phonePicker ? phonePicker.isValid() : !!phoneInp.value.trim();
+    sendBtn.disabled = !valid;
+  }
 
   function showStatus(phone){
     if (statusEl && phone) {
-      statusEl.textContent = 'Verified number: ' + phone;
+      statusEl.textContent = 'Verified number: ' + formatSaved(phone);
     } else if (statusEl) {
       statusEl.textContent = 'No WhatsApp number linked yet.';
     }
@@ -1270,7 +1285,7 @@ function clearFieldError(input){
       if (phone) {
         badge.classList.remove('is-off');
         badge.classList.add('is-on');
-        if (label) label.textContent = 'Connected \u00b7 ' + phone;
+        if (label) label.textContent = 'Connected \u00b7 ' + formatSaved(phone);
       } else {
         badge.classList.remove('is-on');
         badge.classList.add('is-off');
@@ -1285,16 +1300,26 @@ function clearFieldError(input){
     }).then(function(body){
       if (body && body.phone_number) {
         currentPhone = body.phone_number;
-        phoneInp.value = body.phone_number;
+        if (phonePicker) { phonePicker.setValue(body.phone_number); }
+        else { phoneInp.value = body.phone_number; }
         showStatus(body.phone_number);
       } else {
         showStatus('');
       }
-    }).catch(function(){});
+      syncSendState();
+    }).catch(function(){ syncSendState(); });
   }
 
+  if (phonePicker) {
+    phonePicker.onChange(function(){ setErr(''); syncSendState(); });
+  } else {
+    phoneInp.addEventListener('input', function(){ setErr(''); syncSendState(); });
+  }
+  syncSendState();
+
   sendBtn.addEventListener('click', function(){
-    var raw = phoneInp.value.trim();
+    var raw = phonePicker ? phonePicker.getE164() : phoneInp.value.trim().replace(/\D/g, '');
+    if (phonePicker && !phonePicker.isValid()) { setErr(phonePicker.getValidationError() || 'Enter a valid phone number.'); return; }
     if (!raw) { setErr('Enter a phone number first.'); return; }
     setErr('');
     sendBtn.disabled = true;
@@ -1311,7 +1336,7 @@ function clearFieldError(input){
         return res.json().then(function(body){
           var err = new Error(body.error === 'phone_in_use'
             ? 'That number is already linked to another account.'
-            : (body.error || 'send_failed'));
+            : (body.error === 'invalid_phone' ? 'Enter a valid phone number with country code.' : (body.error || 'send_failed')));
           err.code = body.error || 'send_failed';
           throw err;
         });
@@ -1324,7 +1349,7 @@ function clearFieldError(input){
       setMsg('Verification code sent. Enter the 6-digit code from WhatsApp.');
     }).catch(function(e) {
       setMsg(e.message || 'Could not send code — try again', true);
-    }).then(function(){ sendBtn.disabled = false; });
+    }).then(function(){ syncSendState(); });
   });
 
   verifyBtn.addEventListener('click', function(){
@@ -1335,7 +1360,7 @@ function clearFieldError(input){
     fetch('/api/settings/phone/verify-otp', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ phone: phoneInp.value.trim(), otp: otp })
+      body: JSON.stringify({ phone: (phonePicker ? phonePicker.getE164() : phoneInp.value.trim().replace(/\D/g, '')), otp: otp })
     }).then(function(res) {
       if (!res.ok) {
         return res.json().then(function(body){
@@ -1350,10 +1375,11 @@ function clearFieldError(input){
       }
       return res.json();
     }).then(function(body) {
-      currentPhone = body.phone_number || phoneInp.value.trim();
+      currentPhone = body.phone_number || (phonePicker ? phonePicker.getE164() : phoneInp.value.trim());
       showStatus(currentPhone);
       otpRow.style.display = 'none';
-      phoneInp.value = currentPhone;
+      if (phonePicker) { phonePicker.setValue(currentPhone); }
+      else { phoneInp.value = currentPhone; }
       setMsg('WhatsApp number verified.');
     }).catch(function(e) {
       setMsg(e.message || 'Verification failed — try again', true);

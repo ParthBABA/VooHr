@@ -21,10 +21,12 @@
 <link href="https://fonts.googleapis.com/css2?family=Merriweather:wght@400;700;900&display=swap" rel="stylesheet"/>
 <link href="https://fonts.googleapis.com/css2?family=PT+Serif:ital,wght@0,400;1,400&display=swap" rel="stylesheet"/>
 <link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="/phone-input.css">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.5/gsap.min.js" defer></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.5/ScrollTrigger.min.js" defer></script>
 <script src="/csrf.js" defer></script>
 <script src="/notification-routing.js"></script>
+<script src="/phone-input.js"></script>
 <style>
 .page-skeleton{position:fixed;inset:0;z-index:99999;display:flex;align-items:center;justify-content:center;background:var(--void);transition:opacity .3s var(--ease-out);}
 .page-skeleton-spinner{width:38px;height:38px;border-radius:50%;border:3px solid var(--ink);border-top-color:var(--amber);animation:page-skeleton-spin .8s linear infinite;}
@@ -498,7 +500,8 @@
           </div>
           <div class="form-group">
             <label class="form-label">Phone</label>
-            <input type="tel" class="form-input" id="empPhone" placeholder="+1 234 567 890">
+            <input type="tel" class="form-input" id="empPhone" placeholder="98765 43210" autocomplete="tel-national" data-default-country="IN">
+            <div class="field-error" id="empPhoneError"></div>
           </div>
           <div class="form-group">
             <label class="form-label">Profile Photo</label>
@@ -1277,6 +1280,9 @@ function escHtml(str) {
     var img = document.getElementById('photoImg');
     var removeBtn = document.getElementById('photoRemove');
     var placeholder = upload && upload.querySelector('.photo-placeholder');
+    var empPhoneInput = document.getElementById('empPhone');
+    var empPhonePicker = (empPhoneInput && window.PhoneInput) ? window.PhoneInput.mount(empPhoneInput, { defaultCountry: 'IN' }) : null;
+    if (empPhonePicker) window.__empPhonePicker = empPhonePicker;
     if (!upload || !fileInput) return;
 
     upload.addEventListener('click', function(e) {
@@ -1322,7 +1328,8 @@ function escHtml(str) {
     submitBtn.addEventListener('click', function() {
       var name = document.getElementById('empName').value.trim();
       var email = document.getElementById('empEmail').value.trim();
-      var phone = document.getElementById('empPhone').value.trim();
+      var phonePicker = window.__empPhonePicker;
+      var phone = phonePicker ? phonePicker.getE164() : document.getElementById('empPhone').value.trim().replace(/\D/g, '');
       var department = document.getElementById('empDepartment').value;
       var position = document.getElementById('empDesignation').value.trim();
       var joining_date = document.getElementById('empJoiningDate').value;
@@ -1330,6 +1337,12 @@ function escHtml(str) {
       var aiConsent = document.getElementById('aiConsent').checked;
 
       if (!name) return;
+      if (phonePicker && document.getElementById('empPhone').value.trim() && !phonePicker.isValid()) {
+        var empErr = document.getElementById('empPhoneError');
+        if (empErr) empErr.textContent = phonePicker.getValidationError();
+        document.getElementById('empPhone').focus();
+        return;
+      }
 
       submitBtn.disabled = true;
       submitBtn.textContent = 'Creating…';
