@@ -471,6 +471,12 @@ function maybeSyncTimezone(meData) {
         <!-- ═══ INTEGRATIONS ═══ -->
         <div class="settings-panel" data-panel="integrations">
           <div class="st-card st-int st-int--whatsapp">
+            <div class="st-int__banner" role="img" aria-label="VooVr connected with WhatsApp">
+              <picture>
+                <source media="(max-width:640px)" srcset="/img/integration-whatsapp-banner-sm.webp" width="800" height="300">
+                <img src="/img/integration-whatsapp-banner.webp" width="2048" height="768" alt="" decoding="async" loading="eager">
+              </picture>
+            </div>
             <div class="st-int__body">
               <div class="st-sec-head st-sec-head--action">
                 <div>
@@ -509,6 +515,12 @@ function maybeSyncTimezone(meData) {
           </div>
 
           <div class="st-card st-int st-int--gmail">
+            <div class="st-int__banner" role="img" aria-label="VooVr connected with Gmail">
+              <picture>
+                <source media="(max-width:640px)" srcset="/img/integration-gmail-banner-sm.webp" width="800" height="300">
+                <img src="/img/integration-gmail-banner.webp" width="2048" height="768" alt="" decoding="async" loading="lazy">
+              </picture>
+            </div>
             <div class="st-int__body">
               <div class="st-sec-head st-sec-head--action">
                 <div>
@@ -525,7 +537,7 @@ function maybeSyncTimezone(meData) {
                 </span>
               </div>
 
-              <p class="st-help">Meeting reminders for "24 hours before" will be sent through your connected Gmail account. Other stages and WhatsApp reminders use the standard email service.</p>
+              <p class="st-help">Meeting reminders for "24 hours before" will be sent through your connected Gmail account. Other reminder stages use the standard email service.</p>
 
               <div class="st-int__actions">
                 <div class="st-form-row st-form-row--end" id="gmailActions">

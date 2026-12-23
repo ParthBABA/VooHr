@@ -1182,79 +1182,82 @@
   display:flex;flex-direction:column;gap:var(--s-2);
 }
 
-/* 19b - INTEGRATIONS ──────────────────────────────────────────────────── */
-/* An integration card is a banner plus a body. The illustrated banner owns the
-   top edge, clipped by the card radius, and every existing child moves inside
-   .st-int__body, which carries the padding the card gives up. `.st-int` is a
-   scoping hook only: it must never set the body padding or a display value, or
-   the card loses its padding and the header collapses into one column. */
+/* 19b - INTEGRATIONS ------------------------------------------------------- */
+/* An integration card is a banner plus a body. The banner is a real <picture>
+   element (first child) so we can swap desktop/mobile assets; the card clips it.
+   .st-int is a scoping hook only: never set body padding or display on it. */
 .settings-page .st-card.st-int{
   position:relative;
   padding:0;
   overflow:hidden;
   background:var(--s-bg);
 }
-.settings-page .st-card.st-int::before{
-  content:"";
-  position:absolute;
-  inset:0 0 auto 0;
+.settings-page .st-card.st-int::before,
+.settings-page .st-card.st-int::after{content:none;}
+.settings-page .st-int__banner{
+  display:block;
   height:200px;
-  background-size:cover;
-  background-position:center;
-  background-repeat:no-repeat;
+  overflow:hidden;
+  background:#050410;
   border-bottom:var(--card-border);
 }
-.settings-page .st-card.st-int::after{
-  content:"";
-  position:absolute;
-  inset:0;
-  background:linear-gradient(180deg, rgba(6,11,18,0.12) 0%, rgba(6,11,18,0.45) 28%, rgba(6,11,18,0.72) 100%);
-}
-.settings-page .st-int--whatsapp::before{
-  background-image:url('/img/whatsapp-connect-banner.webp');
-  background-position:50% 30%;
-}
-.settings-page .st-int--gmail::before{
-  background-image:url('/gmail_integeration.webp');
-  background-position:50% 50%;
-}
-.settings-page .st-int__banner{
-  display:none;
+.settings-page .st-int__banner img{
+  width:100%;
+  height:100%;
+  object-fit:cover;
+  object-position:50% 47%;
+  display:block;
 }
 .settings-page .st-int__body{
   position:relative;
   z-index:1;
   padding:var(--s-5) var(--s-6) var(--s-6);
-  background:linear-gradient(180deg, rgba(10,14,20,0.15) 0, rgba(10,14,20,0.55) 110px, var(--s-bg) 210px, var(--s-bg) 100%);
+  background:var(--s-bg);
 }
 
-/* Help copy sits 16px under the header divider, in the same measure and ink as
-   every other card description. `.st-help` also appears on Manager Roles, so
-   this rule is scoped to the integration bodies and leaves that tab alone. */
-.settings-page .st-int__body .st-sec-title,
-.settings-page .st-int__body .st-sec-desc,
-.settings-page .st-int__body .st-help,
-.settings-page .st-int__body .st-note,
-.settings-page .st-int__body .field-error,
-.settings-page .st-int__body .st-form-row .form-input,
-.settings-page .st-int__body .st-file-label,
-.settings-page .st-int__body .wa-status-label{
-  color:var(--ivory);
+/* Dark-theme blend: card body tints to the near-black violet banner bg. */
+html:not([data-theme="light"]) .settings-page .st-card.st-int{background:#070412;}
+html:not([data-theme="light"]) .settings-page .st-int__body{background:#070412;}
+html:not([data-theme="light"]) .settings-page .st-int__body .st-sec-title{color:#F3EEFF;}
+html:not([data-theme="light"]) .settings-page .st-int__body .st-sec-desc,
+html:not([data-theme="light"]) .settings-page .st-int__body .st-help,
+html:not([data-theme="light"]) .settings-page .st-int__body .st-note,
+html:not([data-theme="light"]) .settings-page .st-int__body .field-error{
+  color:#C6BEE0;
+  opacity:1;
 }
-.settings-page .st-int__body .st-sec-desc,
-.settings-page .st-int__body .st-help,
-.settings-page .st-int__body .st-note,
-.settings-page .st-int__body .field-error{
-  opacity:0.9;
+html:not([data-theme="light"]) .settings-page .st-int__body .st-status:not(.is-on):not(.ok):not(.warn):not(.bad) .wa-status-label{
+  color:#E9E2FF;
 }
+html:not([data-theme="light"]) .settings-page .st-int__body .st-form-row .form-input{
+  color:#EFEAFF;
+  background:rgba(255,255,255,0.04);
+  border-color:rgba(167,139,250,0.22);
+}
+html:not([data-theme="light"]) .settings-page .st-int__body .st-form-row .form-input:focus{
+  border-color:rgba(167,139,250,0.55);
+  box-shadow:0 0 0 3px rgba(167,139,250,0.16);
+}
+html:not([data-theme="light"]) .settings-page .st-int__body .st-status:not(.is-on):not(.ok):not(.warn):not(.bad){
+  background:rgba(167,139,250,0.10);
+  border-color:rgba(167,139,250,0.30);
+  color:#E9E2FF;
+}
+html:not([data-theme="light"]) .settings-page .st-int__body .st-status.is-off{
+  background:rgba(167,139,250,0.10);
+  border-color:rgba(167,139,250,0.30);
+  color:#E9E2FF;
+}
+
+/* Help copy sits 16px under the header divider. Scoped to integration bodies. */
 .settings-page .st-int__body .st-help{
   display:block;
   margin:var(--s-4) 0 0;
   font-size:var(--fs-body);
   line-height:var(--lh-body);
-  color:rgba(232,236,244,0.9);
   max-width:var(--s-measure);
 }
+
 /* Action area: one column, 8px between the row and whatever it reports. */
 .settings-page .st-int__actions{
   display:flex;
@@ -1443,7 +1446,8 @@
   /* Integration cards: the banner keeps a taller proportion on a phone, the
      body tightens to the card padding, the chip drops under the title at full
      measure, and field and button stack so both are a 40px tap target. */
-  .settings-page .st-int__banner{aspect-ratio:2 / 1;}
+  .settings-page .st-int__banner{height:auto; aspect-ratio:800/300;}
+  .settings-page .st-int__banner img{object-fit:contain;}
   .settings-page .st-int__body{padding:var(--s-4) var(--s-4) var(--s-5);}
   .settings-page .st-int .st-sec-head--action{
     flex-direction:column;
