@@ -24,3 +24,5 @@ data/*.mmdb.gz
 # Ad-hoc patch/diff files — should never be committed
 *.patch
 *.diff
+
+.venv312/
