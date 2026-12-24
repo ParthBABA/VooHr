@@ -2,8 +2,56 @@ import logging
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from bson import ObjectId
-from bson.errors import InvalidId
+try:
+    from bson import ObjectId
+    from bson.errors import InvalidId  # type: ignore[import-not-found]
+except ImportError:
+    # Keep the module importable in lightweight/test environments where the
+    # optional MongoDB driver is not installed.  Real deployments with
+    # pymongo/bson should use the native ObjectId implementation above.
+    class InvalidId(ValueError):
+        pass
+
+    class ObjectId:
+        def __init__(self, oid=None):
+            if oid is None:
+                oid = "000000000000000000000000"
+            if isinstance(oid, ObjectId):
+                oid = str(oid)
+            if isinstance(oid, (bytes, bytearray, memoryview)):
+                if len(oid) != 12:
+                    raise InvalidId("ObjectId payload must be 12 bytes")
+                oid = bytes(oid).hex()
+            if not isinstance(oid, str) or len(oid) != 24:
+                raise InvalidId("ObjectId must be a 24-character hex string")
+            try:
+                int(oid, 16)
+            except ValueError:
+                raise InvalidId("ObjectId must be a 24-character hex string")
+            self._value = oid.lower()
+
+        def __str__(self):
+            return self._value
+
+        def __repr__(self):
+            return f"ObjectId('{self._value}')"
+
+        def __eq__(self, other):
+            if isinstance(other, ObjectId):
+                return self._value == other._value
+            return False
+
+        def __hash__(self):
+            return hash(self._value)
+
+        @classmethod
+        def is_valid(cls, oid):
+            try:
+                cls(oid)
+                return True
+            except InvalidId:
+                return False
+
 from flask import Blueprint, jsonify, request, session
 
 from employees import _require_auth
