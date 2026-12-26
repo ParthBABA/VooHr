@@ -23,8 +23,28 @@ Requires MONGODB_URI (and optionally MONGODB_DB) in the environment / .env.
 import os
 import sys
 
-from dotenv import load_dotenv
-from pymongo import MongoClient
+try:
+    import pymongo  # type: ignore
+except ImportError:
+    pymongo = None
+
+
+def load_dotenv(path=".env"):
+    """Load simple KEY=VALUE entries from a local .env file."""
+    if not os.path.isfile(path):
+        return
+
+    with open(path, "r", encoding="utf-8") as env_file:
+        for line in env_file:
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            key = key.strip()
+            value = value.strip().strip('"').strip("'")
+            if key and key not in os.environ:
+                os.environ[key] = value
+
 
 load_dotenv()
 
@@ -89,7 +109,7 @@ def main():
         sys.exit(1)
 
     print(f"Connecting to MongoDB...")
-    client = MongoClient(uri)
+    client = pymongo.MongoClient(uri)
     db = client[db_name]
 
     try:
