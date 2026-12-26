@@ -4,7 +4,7 @@ from typing import Optional
 
 try:
     from bson import ObjectId
-    from bson.errors import InvalidId  # type: ignore[import-not-found]
+    from bson.errors import InvalidId
 except ImportError:
     # Keep the module importable in lightweight/test environments where the
     # optional MongoDB driver is not installed.  Real deployments with
