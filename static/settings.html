@@ -899,6 +899,7 @@ function maybeSyncTimezone(meData) {
     item.addEventListener('click', function(e){
       e.preventDefault();
       activate(item.getAttribute('data-panel'));
+      window.scrollTo(0, 0);
     });
   });
 
