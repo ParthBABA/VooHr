@@ -76,7 +76,7 @@
   <main class="legal-card">
     <a href="/" class="legal-back" data-back-link>← Back</a>
     <h1>Sub-processors</h1>
-    <p class="legal-updated">Last updated: October 2, 2026</p>
+    <p class="legal-updated">Last updated: December 28, 2026</p>
 
     <section>
       <h2>Who these are</h2>
@@ -108,7 +108,7 @@
             <tr>
               <td><strong>OpenAI</strong></td>
               <td class="cell-purpose">Speech-to-text; OCR for uploaded documents and images</td>
-              <td class="cell-data">Audio files you submit for transcription. Images or documents you submit for text extraction.</td>
+              <td class="cell-data">Audio files you submit for transcription, including voice notes you send over WhatsApp. Images or documents you submit for text extraction.</td>
               <td><span class="pill pill-default">Default</span></td>
             </tr>
             <tr>
@@ -131,7 +131,7 @@
             </tr>
             <tr>
               <td><strong>Brevo</strong></td>
-              <td class="cell-purpose">Transactional email: verification codes and reminders</td>
+              <td class="cell-purpose">Transactional email: verification codes, and reminders when Gmail is not connected</td>
               <td class="cell-data">The recipient email address and the content of the message being sent.</td>
               <td><span class="pill pill-default">Default</span></td>
             </tr>
@@ -143,8 +143,14 @@
             </tr>
             <tr>
               <td><strong>Meta</strong></td>
-              <td class="cell-purpose">WhatsApp Business messages: verification codes and reminders</td>
-              <td class="cell-data">The phone number you provide and the content of the message being sent.</td>
+              <td class="cell-purpose">WhatsApp Business Platform: verification codes we send, and the messages, voice notes and documents you send to VooVr</td>
+              <td class="cell-data">The phone number you provide, the verification code, and the content you send to VooVr&rsquo;s WhatsApp number.</td>
+              <td><span class="pill pill-optional">Optional</span></td>
+            </tr>
+            <tr>
+              <td><strong>Google</strong></td>
+              <td class="cell-purpose">Gmail API (send only): sending meeting reminders from your own Gmail account</td>
+              <td class="cell-data">The recipient address, subject and body of each reminder email. VooVr holds an encrypted OAuth token and does not read your mailbox.</td>
               <td><span class="pill pill-optional">Optional</span></td>
             </tr>
             <tr>
