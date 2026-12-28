@@ -252,14 +252,20 @@ def _init_indexes(db):
     db.otp_verifications.create_index("email_hash", background=True)
 
     # ── phone_otps (WhatsApp number linking) ───────────────────────────
-    # Query: find_one({user_id, phone}) in api.py's request/verify phone OTP
+    # Query: find_one({user_id, phone_hash}) in api.py's request/verify phone OTP
     db.phone_otps.create_index(
-        [("user_id", ASCENDING), ("phone", ASCENDING)],
+        [("user_id", ASCENDING), ("phone_hash", ASCENDING)],
         background=True,
     )
     # ── users ──────────────────────────────────────────────────────────
-    # Query: find_one({phone_number}) in whatsapp_routes inbound delivery
-    db.users.create_index("phone_number", background=True)
+    # Query: find_one({phone_hash}) in whatsapp_routes inbound delivery
+    db.users.create_index(
+        "phone_hash",
+        unique=True,
+        partialFilterExpression={"phone_hash": {"$exists": True, "$type": "string"}},
+        name="phone_hash_unique",
+        background=True,
+    )
 
     # ── audit_log ──────────────────────────────────────────────────────
     # Query: find({org_id}).sort("created_at", -1) in the /api/audit-log route

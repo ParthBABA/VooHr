@@ -37,6 +37,7 @@ from employees import _require_auth
 from conversation_memory import is_ai_suggestion
 from extensions import get_db
 from field_encryption import decrypt_fields
+from user_pii import get_user_phone
 try:
     from zoneinfo import ZoneInfo
 except ImportError:
@@ -272,13 +273,7 @@ def _reminder_phone_number(user) -> str | None:
     """Verified phone number for WhatsApp delivery (from the WhatsApp intake
     feature's settings field). Returns None when the intake integration has not
     stored one yet."""
-    if not user:
-        return None
-    number = (user.get("phone_number") or "").strip()
-    if not number:
-        wa = user.get("whatsapp") or {}
-        number = (wa.get("phone_number") or "").strip()
-    return number or None
+    return get_user_phone(user)
 
 
 def _build_reminder_email(employee_name: str, meeting_time, items_summaries: list, stage: str, tzname: str | None = None) -> tuple[str, str, str]:

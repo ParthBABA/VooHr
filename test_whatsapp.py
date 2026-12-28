@@ -20,6 +20,8 @@ from unittest import mock
 # import time.
 os.environ.setdefault("SECRET_KEY", "test-secret-key")
 
+from blind_index import blind_index
+
 import bson
 from bson import ObjectId
 from flask import Flask
@@ -226,6 +228,7 @@ def _document_payload(phone, media_id="MEDIADOC", mime_type="text/plain", filena
 
 
 def _make_client(monkeypatch, db=None):
+    monkeypatch.setenv("HASH_INDEX_SECRET", "test-phone-hash-secret")
     app = Flask(__name__)
     app.config.update(TESTING=True, SECRET_KEY="test-secret-key")
     app.register_blueprint(wr.whatsapp_bp, url_prefix="/api")
@@ -727,11 +730,12 @@ class TestWhatsAppWebhookIntake:
         client, db = _seeded_store(monkeypatch)
         sent = []
         monkeypatch.setattr(wr, "send_message", lambda phone, text: sent.append((phone, text)) or True)
+        phone_hash = blind_index(_PHONE)
 
         now = datetime.now(timezone.utc)
         for _ in range(wr._WHATSAPP_INBOUND_MAX):
             db.rate_limits.insert_one({
-                "key": f"whatsapp_inbound:{_PHONE}",
+                "key": f"whatsapp_inbound:{phone_hash}",
                 "ts": now,
                 "expire_at": now + timedelta(seconds=3600),
             })
@@ -746,11 +750,12 @@ class TestWhatsAppWebhookIntake:
         client, db = _seeded_store(monkeypatch)
         sent = []
         monkeypatch.setattr(wr, "send_message", lambda phone, text: sent.append((phone, text)) or True)
+        phone_hash = blind_index(_PHONE)
 
         now = datetime.now(timezone.utc)
         for _ in range(wr._WHATSAPP_INBOUND_MAX - 1):
             db.rate_limits.insert_one({
-                "key": f"whatsapp_inbound:{_PHONE}",
+                "key": f"whatsapp_inbound:{phone_hash}",
                 "ts": now,
                 "expire_at": now + timedelta(seconds=3600),
             })

@@ -131,12 +131,18 @@ session (source `whatsapp_dictation`), visible under Activities in the
 notifications hub. The same integration delivers meeting-reminder texts and
 the phone-verification OTP.
 
-Sender numbers are mapped through `users.phone_number`, verified in advance
+Sender numbers are mapped through a blind index of the field-encrypted user
+phone number, verified in advance
 via a one-time code sent over WhatsApp itself (Settings → Notifications →
 WhatsApp dictation). Inbound messages hit the `X-Hub-Signature-256`-verified
 webhook at `GET/POST /api/whatsapp/webhook`; unmatched numbers get a reply
 telling them to link the number first, and intake is rate-limited per sender
 (50 messages / hour).
+
+For existing accounts, deploy the code, run
+`python scripts/migrate_encrypt_user_phones.py --dry-run`, then
+`python scripts/migrate_encrypt_user_phones.py --apply`. After the migration
+is complete, set `WHATSAPP_PHONE_LEGACY_LOOKUP=false`.
 
 Requires these env vars (see `.env.example`):
 

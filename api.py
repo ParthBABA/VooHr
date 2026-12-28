@@ -1,6 +1,7 @@
 from bson import ObjectId
 from bson.errors import InvalidId
 from flask import Blueprint, jsonify, make_response, request, session
+from pymongo.errors import DuplicateKeyError
 
 import os
 import re
@@ -17,9 +18,10 @@ from audit_log import (
     ACTION_SESSION_REVOKE_OTHERS,
     log_audit_event,
 )
+from blind_index import blind_index
 from extensions import check_rate_limit, get_db, record_rate_limit_event
 from employees import _session_is_active, TOTPRequired
-from field_encryption import decrypt_fields, encrypt_fields
+from field_encryption import decrypt_fields
 from login_flow import (
     _clean_ch,
     _client_ip,
@@ -30,6 +32,7 @@ from login_flow import (
 from password_utils import verify_password
 from providers.llm import _ALL_LANGUAGE_INSTRUCTIONS, SUPPORTED_ANALYSIS_LANGUAGES
 from totp_utils import verify_backup_code, verify_code
+from user_pii import get_user_phone, set_user_encrypted_field
 from whatsapp import is_configured, normalize_phone, send_otp_message
 try:
     from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -139,7 +142,7 @@ def me():
             "email": pii.get("email", ""),
             "role": user["role"],
             "picture": user.get("picture"),
-            "phone_number": (user.get("phone_number") or "").strip() or None,
+            "phone_number": get_user_phone(user, pii),
             "linked_employee_id": str(user["linked_employee_id"]) if user.get("linked_employee_id") else None,
             "just_registered": session.pop("just_registered", False),
             "timezone": user.get("timezone") or os.environ.get("DEFAULT_TIMEZONE") or "Asia/Kolkata",
@@ -182,17 +185,7 @@ def update_me():
     if len(name) > 100:
         return jsonify({"error": "name_too_long"}), 400
 
-    # Decrypt the existing PII so untouched fields (e.g. email) survive the
-    # re-encryption, then encrypt the whole dict again with the updated name —
-    # the same envelope-encryption pattern auth.py uses at signup.
-    pii = decrypt_fields(user.get("encrypted"), user.get("wrapped_dek", ""))
-    pii["name"] = name
-    encrypted_fields, wrapped_dek = encrypt_fields(pii)
-
-    db.users.update_one(
-        {"_id": user["_id"]},
-        {"$set": {"encrypted": encrypted_fields, "wrapped_dek": wrapped_dek}},
-    )
+    set_user_encrypted_field(db, user, "name", name)
 
     session["user_name"] = name
 
@@ -638,9 +631,9 @@ def update_user_timezone():
 
 
 # ── WhatsApp number linking (dictation intake + reminder delivery) ─────
-# A phone number is only stored on the user doc (top-level `phone_number`)
+# A phone number is stored encrypted on the user doc
 # after being verified with a one-time code sent over WhatsApp itself. This
-# reuses auth_email.py's OTP pattern, keyed on (user_id, phone).
+# reuses auth_email.py's OTP pattern, keyed on (user_id, phone_hash).
 _PHONE_OTP_TTL = timedelta(minutes=10)
 _PHONE_OTP_MAX_ATTEMPTS = 5
 _PHONE_OTP_MAX_PER_NUMBER = 5     # max OTP sends per phone per window
@@ -659,12 +652,12 @@ def _phone_otp_hash(otp: str) -> str:
     return hashlib.sha256(otp.encode()).hexdigest()
 
 
-def _check_phone_otp_rate_limit(db, phone, user_id, ip):
+def _check_phone_otp_rate_limit(db, phone_hash, user_id, ip):
     """Return None on success or a (response, status_code) tuple on 429,
     mirroring auth_email._check_otp_send_rate_limit. Records the allowed events
     so the budgets count toward future requests."""
     for key, max_events in (
-        (f"phone_otp:{phone}", _PHONE_OTP_MAX_PER_NUMBER),
+        (f"phone_otp:{phone_hash}", _PHONE_OTP_MAX_PER_NUMBER),
         (f"phone_otp_user:{user_id}", _PHONE_OTP_MAX_PER_USER),
         (f"phone_otp_ip:{ip}", _PHONE_OTP_MAX_PER_IP),
     ):
@@ -692,6 +685,7 @@ def request_phone_otp():
     phone = normalize_phone((data.get("phone") or "").strip())
     if not (_PHONE_NUMBER_MIN_DIGITS <= len(phone) <= _PHONE_NUMBER_MAX_DIGITS):
         return jsonify({"error": "invalid_phone"}), 400
+    phone_hash = blind_index(phone)
 
     db = get_db()
     try:
@@ -707,17 +701,17 @@ def request_phone_otp():
 
     # A number already linked to another account must not be reusable (or
     # spoofable into a takeover).
-    if db.users.find_one({"phone_number": phone, "_id": {"$ne": uid}}):
+    if db.users.find_one({"phone_hash": phone_hash, "_id": {"$ne": uid}}):
         return jsonify({"error": "phone_in_use"}), 409
 
-    rate_limit_resp = _check_phone_otp_rate_limit(db, phone, user_id, _client_ip())
+    rate_limit_resp = _check_phone_otp_rate_limit(db, phone_hash, user_id, _client_ip())
     if rate_limit_resp:
         return rate_limit_resp
 
     otp = _generate_phone_otp()
     now = datetime.now(timezone.utc)
     db.phone_otps.update_one(
-        {"user_id": uid, "phone": phone},
+        {"user_id": uid, "phone_hash": phone_hash},
         {
             "$set": {
                 "otp_hash": _phone_otp_hash(otp),
@@ -738,7 +732,7 @@ def request_phone_otp():
 
 @api_bp.route("/settings/phone/verify-otp", methods=["POST"])
 def verify_phone_otp():
-    """Confirm the code; only then save phone_number on the user doc."""
+    """Confirm the code, then save the number in the user's encrypted PII."""
     user_id = _check_auth()
     if not user_id:
         return jsonify({"error": "not_authenticated"}), 401
@@ -748,6 +742,7 @@ def verify_phone_otp():
     otp = (data.get("otp") or "").strip()
     if not phone or not otp:
         return jsonify({"error": "invalid_fields"}), 400
+    phone_hash = blind_index(phone)
 
     db = get_db()
     try:
@@ -756,10 +751,10 @@ def verify_phone_otp():
         session.clear()
         return jsonify({"error": "not_authenticated"}), 401
 
-    if db.users.find_one({"phone_number": phone, "_id": {"$ne": uid}}):
+    if db.users.find_one({"phone_hash": phone_hash, "_id": {"$ne": uid}}):
         return jsonify({"error": "phone_in_use"}), 409
 
-    doc = db.phone_otps.find_one({"user_id": uid, "phone": phone})
+    doc = db.phone_otps.find_one({"user_id": uid, "phone_hash": phone_hash})
     if not doc:
         return jsonify({"error": "no_pending_verification"}), 400
 
@@ -775,15 +770,59 @@ def verify_phone_otp():
 
     if _phone_otp_hash(otp) != doc.get("otp_hash"):
         db.phone_otps.update_one(
-            {"user_id": uid, "phone": phone},
+            {"user_id": uid, "phone_hash": phone_hash},
             {"$inc": {"attempts": 1}},
         )
         return jsonify({"error": "invalid_otp"}), 400
 
-    db.users.update_one({"_id": uid}, {"$set": {"phone_number": phone}})
-    db.phone_otps.delete_many({"user_id": uid, "phone": phone})
+    user = db.users.find_one({"_id": uid})
+    if not user:
+        session.clear()
+        return jsonify({"error": "not_authenticated"}), 401
+    try:
+        set_user_encrypted_field(
+            db,
+            user,
+            "phone",
+            phone,
+            set_fields={"phone_hash": phone_hash},
+            unset_fields=("phone_number", "whatsapp.phone_number"),
+        )
+    except DuplicateKeyError:
+        return jsonify({"error": "phone_in_use"}), 409
+    db.phone_otps.delete_many({"user_id": uid, "phone_hash": phone_hash})
 
     return jsonify({"ok": True, "phone_number": phone})
+
+
+@api_bp.route("/settings/phone", methods=["DELETE"])
+def unlink_phone():
+    """Remove the authenticated user's WhatsApp number."""
+    user_id = _check_auth()
+    if not user_id:
+        return jsonify({"error": "not_authenticated"}), 401
+
+    db = get_db()
+    try:
+        uid = ObjectId(user_id)
+    except InvalidId:
+        session.clear()
+        return jsonify({"error": "not_authenticated"}), 401
+
+    user = db.users.find_one({"_id": uid})
+    if not user:
+        session.clear()
+        return jsonify({"error": "not_authenticated"}), 401
+
+    set_user_encrypted_field(
+        db,
+        user,
+        "phone",
+        None,
+        unset_fields=("phone_hash", "phone_number", "whatsapp.phone_number"),
+    )
+    db.phone_otps.delete_many({"user_id": uid})
+    return jsonify({"ok": True})
 
 
 def _extract_version(ua: str, marker: str, max_parts=None):

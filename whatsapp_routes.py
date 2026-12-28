@@ -26,7 +26,7 @@ Flow (mirrors jobs.py's background translation/TTS jobs):
 
   1. verify the ``X-Hub-Signature-256`` header on the raw request body
   2. rate‑limit per sender phone number (per hour, DB‑backed)
-  3. look up the sender in ``db.users`` by ``phone_number``
+  3. look up the sender in ``db.users`` by the phone blind index
   4. if the message is accepted, acknowledge immediately ("Got it — transcribing now...")
   5. do the heavy work (download + STT + session insert) on a daemon thread so
      the webhook answers Meta's POST quickly
@@ -48,6 +48,7 @@ from flask import Blueprint, Response, jsonify, request
 from extensions import check_rate_limit, get_db, record_rate_limit_event
 from providers import get_stt_provider
 from sessions import MAX_RAW_TEXT_BYTES, _insert_session_doc
+from blind_index import blind_index
 from whatsapp import download_media, normalize_phone, send_message, verify_webhook_signature
 
 whatsapp_bp = Blueprint("whatsapp", __name__)
@@ -176,7 +177,8 @@ def _handle_inbound_message(db, msg) -> None:
         logger.debug("whatsapp_inbound=skipped reason=no_sender")
         return
 
-    key = f"whatsapp_inbound:{phone}"
+    phone_hash = blind_index(phone)
+    key = f"whatsapp_inbound:{phone_hash}"
     allowed, retry_after = check_rate_limit(db, key, _WHATSAPP_INBOUND_MAX, _WHATSAPP_INBOUND_WINDOW)
     if not allowed:
         send_message(
@@ -186,7 +188,11 @@ def _handle_inbound_message(db, msg) -> None:
         logger.warning("whatsapp_inbound=rate_limited phone_set=True retry_after=%s", retry_after)
         return
 
-    user = db.users.find_one({"phone_number": phone})
+    user = db.users.find_one({"phone_hash": phone_hash})
+    if not user and os.environ.get("WHATSAPP_PHONE_LEGACY_LOOKUP", "true").strip().lower() not in {
+        "0", "false", "no", "off",
+    }:
+        user = db.users.find_one({"phone_number": phone})
     if not user:
         send_message(
             phone,
@@ -253,7 +259,7 @@ def _handle_inbound_message(db, msg) -> None:
                 thread_args = (db, user, phone, text_to_save)
             else:
                 # ignored plain text – send help reply rate‑limited
-                help_key = f"whatsapp_help:{phone}"
+                help_key = f"whatsapp_help:{phone_hash}"
                 h_allowed, _ = check_rate_limit(db, help_key, _WHATSAPP_HELP_MAX, _WHATSAPP_HELP_WINDOW)
                 if h_allowed:
                     send_message(phone, _HELP_TEXT)
