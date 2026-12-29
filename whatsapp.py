@@ -2,8 +2,10 @@
 
 Small, dependency-light wrapper around the Meta WhatsApp Business Cloud API:
 
-  * ``send_message``            — outbound plain-text messages (meeting
-                                  reminders, intake acknowledgements)
+  * ``send_message``            — outbound plain-text messages (OTP fallback
+                                   and exceptional intake replies)
+  * ``mark_read``               — mark an inbound message read (blue ticks)
+                                   without sending a billable message
   * ``send_otp_message``        — one-time verification codes for the
                                   Settings phone-linking flow; sent via an
                                   approved "Authentication" template when
@@ -142,11 +144,49 @@ def send_message(to_phone: str, text: str) -> bool:
     return _post_message(to_phone, payload, kind="text")
 
 
+def mark_read(message_id: str) -> bool:
+    """Mark an inbound WhatsApp message as read via the Cloud API.
+
+    Sends Meta's read receipt (blue ticks) without posting an outbound message.
+    Returns ``True`` on success and ``False`` on missing config, missing ID,
+    HTTP errors, or network failures — never raises, and never logs phone
+    numbers or tokens.
+    """
+    if not message_id or not is_configured():
+        logger.warning(
+            "whatsapp_read=failed reason=missing_id_or_config message_id_set=%s",
+            bool(message_id),
+        )
+        return False
+
+    number_id = _env("WHATSAPP_PHONE_NUMBER_ID")
+    url = f"{_GRAPH_ENDPOINT}/{_API_VERSION}/{number_id}/messages"
+    payload = {
+        "messaging_product": "whatsapp",
+        "status": "read",
+        "message_id": message_id,
+    }
+    try:
+        resp = requests.post(
+            url,
+            headers=_graph_headers(),
+            json=payload,
+            timeout=_REQUEST_TIMEOUT,
+        )
+        if 200 <= resp.status_code < 300:
+            logger.info("whatsapp_read=sent")
+            return True
+        logger.warning("whatsapp_read=failed http=%s", resp.status_code)
+    except Exception as exc:
+        logger.warning("whatsapp_read=failed error_type=%s", type(exc).__name__)
+    return False
+
+
 def send_otp_message(to_phone: str, otp: str) -> bool:
     """Send a one-time verification code by WhatsApp.
 
     Uses an approved message template (Meta's "Authentication" category) with
-    the code passed as the body's ``{{1}}`` parameter whenever
+    the code passed to both the body parameter and the Copy code button whenever
     ``WHATSAPP_OTP_TEMPLATE_NAME`` is configured — the reliable path for
     business-initiated messages even outside the 24-hour customer-service
     window (free-form text to a number that has never messaged the business is
@@ -168,7 +208,8 @@ def send_otp_message(to_phone: str, otp: str) -> bool:
                 "name": template_name,
                 "language": {"code": _env("WHATSAPP_OTP_LANG") or "en"},
                 "components": [
-                    {"type": "body", "parameters": [{"type": "text", "text": otp}]}
+                    {"type": "body", "parameters": [{"type": "text", "text": otp}]},
+                    {"type": "button", "sub_type": "url", "index": "0", "parameters": [{"type": "text", "text": otp}]},
                 ],
             },
         }

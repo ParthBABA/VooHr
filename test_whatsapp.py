@@ -2,16 +2,18 @@
 whatsapp_routes.py).
 
 Covers the Cloud API helpers (signature verification, phone normalization, the
-"configured" gate, and outbound ``send_message`` / ``send_otp_message`` built on
-``_post_message``) and the webhook end-to-end: Meta handshake, signature
-rejection, inbound text/audio intake into dictation sessions, the
-"session_ready" notification, unmatched-number replies, and per-phone rate
+"configured" gate, ``mark_read``, and outbound ``send_message`` /
+``send_otp_message`` built on ``_post_message``) and the webhook end-to-end:
+Meta handshake, signature rejection, inbound text/audio intake into dictation
+sessions, read receipts without routine replies, the "session_ready"
+notification, unmatched-number/failure/help replies, and per-phone rate
 limiting. Like test_jobs.py, the daemon thread is swapped for a synchronous
 shim so every message is fully processed before the request returns.
 """
 
 import hashlib
 import hmac
+import logging
 import os
 from datetime import datetime, timedelta, timezone
 from unittest import mock
@@ -25,6 +27,7 @@ from blind_index import blind_index
 import bson
 from bson import ObjectId
 from flask import Flask
+import pytest
 
 import whatsapp as whatsapp_mod
 import whatsapp_routes as wr
@@ -253,6 +256,13 @@ def _seeded_store(monkeypatch, db=None):
     return _make_client(monkeypatch, db)
 
 
+@pytest.fixture(autouse=True)
+def mark_read_calls(monkeypatch):
+    calls = []
+    monkeypatch.setattr(wr, "mark_read", lambda message_id: calls.append(message_id) or True)
+    return calls
+
+
 class TestWhatsAppHelpers:
     def test_normalize_phone_strips_formatting(self):
         assert whatsapp_mod.normalize_phone("+1 (555) 123-4567") == "15551234567"
@@ -327,20 +337,28 @@ class TestSendOtpMessage:
         monkeypatch.setattr(whatsapp_mod.requests, "post", fake_post)
         return captured
 
-    def test_template_payload_when_configured(self, monkeypatch):
+    def test_template_payload_when_configured(self, monkeypatch, caplog):
         self._configure(monkeypatch)
         captured = self._capture(monkeypatch)
-        assert whatsapp_mod.send_otp_message("917983582371", "123456") is True
+        with caplog.at_level(logging.INFO, logger="whatsapp"):
+            assert whatsapp_mod.send_otp_message("917983582371", "123456") is True
+        assert "123456" not in caplog.text
         assert captured["url"].endswith("/v20.0/123/messages")
         assert captured["headers"]["Authorization"] == "Bearer tok"
-        body = captured["json"]
-        assert body["to"] == "917983582371"
-        assert body["type"] == "template"
-        assert body["template"]["name"] == "voovr_otp"
-        assert body["template"]["language"] == {"code": "en"}
-        component = body["template"]["components"][0]
-        assert component["type"] == "body"
-        assert component["parameters"] == [{"type": "text", "text": "123456"}]
+        assert captured["json"] == {
+            "messaging_product": "whatsapp",
+            "recipient_type": "individual",
+            "to": "917983582371",
+            "type": "template",
+            "template": {
+                "name": "voovr_otp",
+                "language": {"code": "en"},
+                "components": [
+                    {"type": "body", "parameters": [{"type": "text", "text": "123456"}]},
+                    {"type": "button", "sub_type": "url", "index": "0", "parameters": [{"type": "text", "text": "123456"}]},
+                ],
+            },
+        }
 
     def test_template_language_defaults_to_en(self, monkeypatch):
         self._configure(monkeypatch, WHATSAPP_OTP_LANG=None)
@@ -348,13 +366,22 @@ class TestSendOtpMessage:
         assert whatsapp_mod.send_otp_message("917983582371", "123456") is True
         assert captured["json"]["template"]["language"] == {"code": "en"}
 
-    def test_falls_back_to_plain_text_when_no_template(self, monkeypatch):
-        self._configure(monkeypatch, WHATSAPP_OTP_TEMPLATE_NAME=None)
+    @pytest.mark.parametrize("template_name", [None, ""])
+    def test_falls_back_to_plain_text_when_no_template(self, monkeypatch, template_name, caplog):
+        self._configure(monkeypatch, WHATSAPP_OTP_TEMPLATE_NAME=template_name)
         captured = self._capture(monkeypatch)
-        assert whatsapp_mod.send_otp_message("917983582371", "123456") is True
-        body = captured["json"]
-        assert body["type"] == "text"
-        assert "123456" in body["text"]["body"]
+        with caplog.at_level(logging.INFO, logger="whatsapp"):
+            assert whatsapp_mod.send_otp_message("917983582371", "123456") is True
+        assert "123456" not in caplog.text
+        assert captured["json"] == {
+            "messaging_product": "whatsapp",
+            "recipient_type": "individual",
+            "to": "917983582371",
+            "type": "text",
+            "text": {
+                "body": "Your VooVr verification code is 123456. It expires in 10 minutes. Do not share it."
+            },
+        }
 
     def test_non_2xx_returns_false(self, monkeypatch):
         self._configure(monkeypatch)
@@ -385,6 +412,80 @@ class TestSendOtpMessage:
         )
         assert whatsapp_mod.send_otp_message("917983582371", "123456") is False
         assert sent == []
+
+
+class TestMarkRead:
+    def _configure(self, monkeypatch):
+        monkeypatch.setenv("WHATSAPP_ACCESS_TOKEN", "secret-token")
+        monkeypatch.setenv("WHATSAPP_PHONE_NUMBER_ID", "123")
+
+    def test_success_posts_read_receipt(self, monkeypatch):
+        self._configure(monkeypatch)
+        captured = {}
+
+        def fake_post(url, headers=None, json=None, timeout=None):
+            captured.update(url=url, headers=headers, json=json, timeout=timeout)
+            return _FakeResp(status_code=200)
+
+        monkeypatch.setattr(whatsapp_mod.requests, "post", fake_post)
+        assert whatsapp_mod.mark_read("wamid.INBOUND1") is True
+        assert captured["url"] == "https://graph.facebook.com/v20.0/123/messages"
+        assert captured["headers"]["Authorization"] == "Bearer secret-token"
+        assert captured["json"] == {
+            "messaging_product": "whatsapp",
+            "status": "read",
+            "message_id": "wamid.INBOUND1",
+        }
+        assert captured["timeout"] == whatsapp_mod._REQUEST_TIMEOUT
+
+    def test_http_error_returns_false_and_logs_warning(self, monkeypatch, caplog):
+        self._configure(monkeypatch)
+        monkeypatch.setattr(
+            whatsapp_mod.requests, "post",
+            lambda *a, **k: _FakeResp(status_code=400, text="bad 919999999999"),
+        )
+        with caplog.at_level("WARNING", logger="whatsapp"):
+            assert whatsapp_mod.mark_read("wamid.INBOUND1") is False
+        assert "whatsapp_read=failed" in caplog.text
+        assert "919999999999" not in caplog.text
+        assert "secret-token" not in caplog.text
+
+    @pytest.mark.parametrize("missing_env", ["WHATSAPP_ACCESS_TOKEN", "WHATSAPP_PHONE_NUMBER_ID"])
+    def test_missing_config_returns_false_without_request(self, monkeypatch, caplog, missing_env):
+        self._configure(monkeypatch)
+        monkeypatch.delenv(missing_env)
+        monkeypatch.setattr(
+            whatsapp_mod.requests, "post",
+            mock.Mock(side_effect=AssertionError("network must not be called")),
+        )
+        with caplog.at_level("WARNING", logger="whatsapp"):
+            assert whatsapp_mod.mark_read("wamid.INBOUND1") is False
+        whatsapp_mod.requests.post.assert_not_called()
+        assert "whatsapp_read=failed" in caplog.text
+
+    @pytest.mark.parametrize("message_id", [None, ""])
+    def test_missing_message_id_returns_false(self, monkeypatch, message_id):
+        self._configure(monkeypatch)
+        post = mock.Mock()
+        monkeypatch.setattr(whatsapp_mod.requests, "post", post)
+        assert whatsapp_mod.mark_read(message_id) is False
+        post.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            whatsapp_mod.requests.RequestException("network down"),
+            RuntimeError("boom with secret-token and 919999999999"),
+        ],
+    )
+    def test_never_raises_on_request_or_unexpected_errors(self, monkeypatch, caplog, error):
+        self._configure(monkeypatch)
+        monkeypatch.setattr(whatsapp_mod.requests, "post", mock.Mock(side_effect=error))
+        with caplog.at_level("WARNING", logger="whatsapp"):
+            assert whatsapp_mod.mark_read("wamid.INBOUND1") is False
+        assert "whatsapp_read=failed" in caplog.text
+        assert "secret-token" not in caplog.text
+        assert "919999999999" not in caplog.text
 
 
 class TestPhoneOtpEndpointUsesTemplate:
@@ -465,7 +566,7 @@ class TestWhatsAppWebhookIntake:
         r = client.post("/api/whatsapp/webhook", json={"object": "not_whatsapp"})
         assert r.status_code == 400
 
-    def test_unmatched_number_gets_link_reply_no_session(self, monkeypatch):
+    def test_unmatched_number_gets_link_reply_no_session(self, monkeypatch, mark_read_calls):
         client, db = _make_client(monkeypatch)
         sent = []
         monkeypatch.setattr(wr, "send_message", lambda phone, text: sent.append((phone, text)) or True)
@@ -477,8 +578,9 @@ class TestWhatsAppWebhookIntake:
         assert len(sent) == 1
         assert sent[0][0] == "911111111111"
         assert "isn't linked" in sent[0][1]
+        assert mark_read_calls == []
 
-    def test_text_message_creates_session_and_notification(self, monkeypatch):
+    def test_text_message_creates_session_and_notification(self, monkeypatch, mark_read_calls):
         """Prefixed text (/note ...) should create a session."""
         client, db = _seeded_store(monkeypatch)
         sent = []
@@ -502,12 +604,12 @@ class TestWhatsAppWebhookIntake:
         assert n["source_session_id"] == s["_id"]
         assert n["employee_id"] is None
         assert "WhatsApp dictation" in n["headline"]
+        assert len(db.notifications.docs) == 1
 
-        assert sent[0][1] == wr._ACK_TEXT
-        assert "Done!" in sent[-1][1]
-        assert all(phone == _PHONE for phone, _ in sent)
+        assert sent == []
+        assert mark_read_calls == ["wamid.TESTTEXT"]
 
-    def test_plain_text_without_prefix_sends_help_no_session(self, monkeypatch):
+    def test_plain_text_without_prefix_sends_help_no_session(self, monkeypatch, mark_read_calls):
         client, db = _seeded_store(monkeypatch)
         sent = []
         monkeypatch.setattr(wr, "send_message", lambda phone, text: sent.append((phone, text)) or True)
@@ -522,8 +624,9 @@ class TestWhatsAppWebhookIntake:
         # Help reply sent (once)
         assert len(sent) == 1
         assert sent[0][1] == wr._HELP_TEXT
+        assert mark_read_calls == []
 
-    def test_forwarded_text_creates_session(self, monkeypatch):
+    def test_forwarded_text_creates_session(self, monkeypatch, mark_read_calls):
         client, db = _seeded_store(monkeypatch)
         sent = []
         monkeypatch.setattr(wr, "send_message", lambda phone, text: sent.append((phone, text)) or True)
@@ -537,8 +640,8 @@ class TestWhatsAppWebhookIntake:
         assert len(sessions) == 1
         s = sessions[0]
         assert s["transcript"]["raw"] == "Forwarded note"
-        assert sent[0][1] == wr._ACK_TEXT
-        assert "Done!" in sent[-1][1]
+        assert sent == []
+        assert mark_read_calls == ["wamid.TESTTEXT"]
 
     def test_note_prefix_stripped(self, monkeypatch):
         client, db = _seeded_store(monkeypatch)
@@ -589,7 +692,7 @@ class TestWhatsAppWebhookIntake:
         assert len(sent) == 1
         assert sent[0][1] == wr._HELP_TEXT
 
-    def test_audio_message_transcribes_and_creates_session(self, monkeypatch):
+    def test_audio_message_transcribes_and_creates_session(self, monkeypatch, mark_read_calls):
         client, db = _seeded_store(monkeypatch)
         sent = []
         stt = _FakeSTT("Hello from the voice note")
@@ -612,10 +715,23 @@ class TestWhatsAppWebhookIntake:
         assert s["employee_id"] is None
 
         assert db.notifications.find_one({"type": "session_ready"}) is not None
-        assert sent[0][1] == wr._ACK_TEXT
-        assert "Done!" in sent[-1][1]
+        assert len(db.notifications.docs) == 1
+        assert sent == []
+        assert mark_read_calls == ["wamid.TESTAUDIO"]
 
-    def test_audio_download_failure_does_not_create_session(self, monkeypatch):
+    def test_mark_read_runs_before_heavy_work(self, monkeypatch):
+        client, db = _seeded_store(monkeypatch)
+        events = []
+        monkeypatch.setattr(wr, "mark_read", lambda mid: events.append(("read", mid)) or True)
+        monkeypatch.setattr(wr, "download_media", lambda mid: events.append(("download", mid)) or b"AUDIO")
+        monkeypatch.setattr(wr, "get_stt_provider", lambda: _FakeSTT("Spoken note"))
+
+        r = client.post("/api/whatsapp/webhook", json=_audio_payload(_PHONE))
+        assert r.status_code == 200
+        assert events == [("read", "wamid.TESTAUDIO"), ("download", "MEDIA123")]
+        assert len(db.sessions.docs) == 1
+
+    def test_audio_download_failure_does_not_create_session(self, monkeypatch, mark_read_calls):
         client, db = _seeded_store(monkeypatch)
         sent = []
         monkeypatch.setattr(wr, "send_message", lambda phone, text: sent.append((phone, text)) or True)
@@ -625,9 +741,12 @@ class TestWhatsAppWebhookIntake:
         r = client.post("/api/whatsapp/webhook", json=_audio_payload(_PHONE))
         assert r.status_code == 200
         assert db.sessions.docs == []
-        assert any("couldn't fetch" in text for _, text in sent)
+        assert db.notifications.docs == []
+        assert len(sent) == 1
+        assert "couldn't fetch" in sent[0][1]
+        assert mark_read_calls == ["wamid.TESTAUDIO"]
 
-    def test_txt_document_creates_session_from_decoded_text(self, monkeypatch):
+    def test_txt_document_creates_session_from_decoded_text(self, monkeypatch, mark_read_calls):
         client, db = _seeded_store(monkeypatch)
         sent = []
         monkeypatch.setattr(wr, "send_message", lambda phone, text: sent.append((phone, text)) or True)
@@ -652,10 +771,10 @@ class TestWhatsAppWebhookIntake:
         n = db.notifications.find_one({"type": "session_ready"})
         assert n is not None
         assert n["source_session_id"] == s["_id"]
+        assert len(db.notifications.docs) == 1
 
-        assert sent[0][1] == wr._ACK_TEXT
-        assert "Done!" in sent[-1][1]
-        assert all(phone == _PHONE for phone, _ in sent)
+        assert sent == []
+        assert mark_read_calls == ["wamid.TESTDOC"]
 
     def test_txt_document_matches_by_filename_when_mime_type_is_generic(self, monkeypatch):
         client, db = _seeded_store(monkeypatch)
@@ -684,7 +803,7 @@ class TestWhatsAppWebhookIntake:
         assert len(db.sessions.docs) == 1
         assert "caf" in db.sessions.docs[0]["transcript"]["raw"]
 
-    def test_audio_mime_document_goes_through_stt_and_creates_session(self, monkeypatch):
+    def test_audio_mime_document_goes_through_stt_and_creates_session(self, monkeypatch, mark_read_calls):
         client, db = _seeded_store(monkeypatch)
         sent = []
         stt = _FakeSTT("Transcribed from the attached file")
@@ -708,10 +827,10 @@ class TestWhatsAppWebhookIntake:
         assert s["employee_id"] is None
 
         assert db.notifications.find_one({"type": "session_ready"}) is not None
-        assert sent[0][1] == wr._ACK_TEXT
-        assert "Done!" in sent[-1][1]
+        assert sent == []
+        assert mark_read_calls == ["wamid.TESTDOC"]
 
-    def test_unsupported_document_gets_not_supported_reply_no_session(self, monkeypatch):
+    def test_unsupported_document_gets_not_supported_reply_no_session(self, monkeypatch, mark_read_calls):
         client, db = _seeded_store(monkeypatch)
         sent = []
         monkeypatch.setattr(wr, "send_message", lambda phone, text: sent.append((phone, text)) or True)
@@ -722,11 +841,12 @@ class TestWhatsAppWebhookIntake:
 
         assert db.sessions.docs == []
         assert db.notifications.docs == []
-        # Only the not-supported reply, no ACK
+        # Only the not-supported reply, no read receipt for rejected files
         assert len(sent) == 1
         assert ".txt" in sent[0][1] and "aren't supported yet" in sent[0][1]
+        assert mark_read_calls == []
 
-    def test_rate_limited_phone_gets_throttle_reply(self, monkeypatch):
+    def test_rate_limited_phone_gets_throttle_reply(self, monkeypatch, mark_read_calls):
         client, db = _seeded_store(monkeypatch)
         sent = []
         monkeypatch.setattr(wr, "send_message", lambda phone, text: sent.append((phone, text)) or True)
@@ -745,8 +865,9 @@ class TestWhatsAppWebhookIntake:
         assert db.sessions.docs == []
         assert len(sent) == 1
         assert "message limit" in sent[0][1]
+        assert mark_read_calls == []
 
-    def test_just_below_rate_limit_still_processes(self, monkeypatch):
+    def test_just_below_rate_limit_still_processes(self, monkeypatch, mark_read_calls):
         client, db = _seeded_store(monkeypatch)
         sent = []
         monkeypatch.setattr(wr, "send_message", lambda phone, text: sent.append((phone, text)) or True)
@@ -764,4 +885,5 @@ class TestWhatsAppWebhookIntake:
         r = client.post("/api/whatsapp/webhook", json=_text_payload(_PHONE, "/note One more"))
         assert r.status_code == 200
         assert len(db.sessions.docs) == 1
-        assert sent[0][1] == wr._ACK_TEXT
+        assert sent == []
+        assert mark_read_calls == ["wamid.TESTTEXT"]

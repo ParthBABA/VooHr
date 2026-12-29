@@ -125,11 +125,19 @@ falling back to mispronounced English audio.
 
 ## WhatsApp dictation channel
 
-Users can dictate sessions from their phone: send a **voice note or text
-message** to the app's WhatsApp Business number and it becomes a dictation
-session (source `whatsapp_dictation`), visible under Activities in the
-notifications hub. The same integration delivers meeting-reminder texts and
-the phone-verification OTP.
+WhatsApp is an **input-only intake channel**. Users can dictate sessions from
+their phone: send a **voice note, text note, or .txt document** to the app's
+WhatsApp Business number and it becomes a draft dictation session (source
+`whatsapp_dictation`), visible under Activities in the notifications hub.
+Accepted messages get blue ticks (`mark_read`); routine acknowledgements and
+"Done" messages are not sent, and success is signalled by an in-app
+notification.
+
+Meeting reminders go via **Gmail (if connected), Brevo email, and in-app
+notifications**, not WhatsApp. Outgoing WhatsApp messages are billed by Meta;
+legacy WhatsApp reminders remain off unless `WHATSAPP_REMINDERS_ENABLED=true`
+is explicitly set. WhatsApp is still used for the phone-verification OTP and
+limited unlinked-number, failure, unsupported-file, and help replies.
 
 Sender numbers are mapped through a blind index of the field-encrypted user
 phone number, verified in advance
@@ -151,6 +159,8 @@ Requires these env vars (see `.env.example`):
 - `WHATSAPP_VERIFY_TOKEN` — your own random string; echoed in the Meta
   webhook handshake.
 - `WHATSAPP_APP_SECRET` — Meta app secret; verifies inbound signatures.
+- `WHATSAPP_REMINDERS_ENABLED` — optional legacy WhatsApp reminders; defaults
+  to `false` (`1`, `true`, or `yes` enables them).
 
 Register the webhook URL `https://<your-domain>/api/whatsapp/webhook` (GET =
 verification, POST = message events) in the Meta developer console.
@@ -168,7 +178,7 @@ Meeting-reminder generation runs automatically **inside the web process** via
 `create_app()` calls `scheduler.start_scheduler(app)`, which starts one
 `BackgroundScheduler` per worker on a 15-minute interval. Because
 `render.yaml` / `Procfile` run `gunicorn app:app --workers 2`, both workers
-would otherwise generate — and email/WhatsApp — every reminder twice. To
+would otherwise generate — and email — every reminder twice. To
 prevent that, each sweep is guarded by a **short-lived distributed lock** stored
 as a document in the MongoDB `scheduler_locks` collection. The lock is claimed
 atomically (`find_one_and_update` + upsert on a unique `job` key, with a

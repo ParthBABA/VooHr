@@ -518,6 +518,9 @@ def send_reminder_email(
     """Send a meeting-reminder email via Brevo (mirrors the manager-invite
     pattern: same config guard, same POST, own subject/html per stage).
 
+    Brevo is the email fallback when Gmail is not connected or fails; routine
+    meeting reminders are not delivered over WhatsApp.
+
     items_summaries is a list of strings (may be empty). Each string is an
     already-formatted summary like "commitment pending: ship the handoff notes".
 

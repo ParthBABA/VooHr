@@ -1,14 +1,14 @@
 """
-Reminder delivery channels — email + (stubbed) WhatsApp on top of the
-in-app reminder system.
+Reminder delivery channels — email on top of the in-app reminder system, with
+optional legacy WhatsApp gated by WHATSAPP_REMINDERS_ENABLED (default off).
 
 Verifies (hand-rolled in-memory Mongo facade + patched outbound channels):
-  - one email send per (meeting, stage) at every stage, with the
+  - one email send per (meeting, stage) at external stages, with the
     right stage, recipient, employee name and reminder summary
-  - WhatsApp is skipped when the owning user has no phone_number
-  - WhatsApp is attempted when a phone_number is present (stub is invoked)
+  - WhatsApp is never called by default / when disabled and never causes retries
+  - WhatsApp is attempted only when explicitly enabled and a phone is present
   - the user-level opt-out (notification_prefs.meeting_reminders=False)
-    suppresses email/WhatsApp but STILL creates the in-app notification
+    suppresses external reminders but STILL creates the in-app notification
   - the send_reminder_email() return value is honored: a False result is
     recorded as delivery_status=failed (not delivered) and is retried on a
     later sweep; a skip/owner_unavailable is terminal and logged with reason
@@ -20,6 +20,7 @@ from datetime import datetime, timedelta, timezone
 from unittest import mock
 
 from bson import ObjectId
+import pytest
 
 # reminders -> employees -> config requires SECRET_KEY at import time.
 import os
@@ -225,14 +226,19 @@ def test_day_of_creates_notification_no_external_delivery(monkeypatch):
 
 # ── WhatsApp gating ─────────────────────────────────────────────────────
 
-def test_whatsapp_sent_when_phone_present(monkeypatch):
+@pytest.mark.parametrize(
+    "stage,meeting_at",
+    [("soon_1h", "2026-08-30T09:30:00"), ("upcoming_24h", "2026-08-31T05:00:00")],
+)
+def test_whatsapp_sent_when_enabled_and_phone_present(monkeypatch, stage, meeting_at):
+    monkeypatch.setenv("WHATSAPP_REMINDERS_ENABLED", "true")
     db = FakeDB()
     _seed(db, phone="+919000000000")
     _add_memory(db)
-    _add_meeting(db, "2026-08-30T09:30:00")  # soon_1h stage
+    _add_meeting(db, meeting_at)
 
     import whatsapp as wa_mod
-    wa = mock.Mock(return_value=True)  # Return True to avoid error
+    wa = mock.Mock(return_value=True)
     monkeypatch.setattr(email_mod, "send_reminder_email", mock.Mock(return_value=True))
     monkeypatch.setattr(wa_mod, "send_reminder_template", wa)
 
@@ -242,7 +248,120 @@ def test_whatsapp_sent_when_phone_present(monkeypatch):
     phone, employee_name, when_phrase, items_line = wa.call_args.args
     assert phone == "+919000000000"
     assert "open commitment(s) or follow-up(s)" in items_line
-    assert when_phrase == "in about an hour"
+    if stage == "soon_1h":
+        assert when_phrase == "in about an hour"
+    n = db.notifications.find_one({"type": "meeting_reminder"})
+    assert n["delivery_status"] == "delivered"
+    assert n["whatsapp_sent"] is True
+
+
+@pytest.mark.parametrize(
+    "stage,meeting_at",
+    [("soon_1h", "2026-08-30T09:30:00"), ("upcoming_24h", "2026-08-31T05:00:00")],
+)
+@pytest.mark.parametrize("channel", ["brevo", "gmail", "gmail_fallback"])
+@pytest.mark.parametrize("flag_value", [None, "false"])
+def test_whatsapp_disabled_never_called_and_second_sweep_sends_nothing(
+    monkeypatch, caplog, stage, meeting_at, channel, flag_value
+):
+    if flag_value is None:
+        monkeypatch.delenv("WHATSAPP_REMINDERS_ENABLED", raising=False)
+    else:
+        monkeypatch.setenv("WHATSAPP_REMINDERS_ENABLED", flag_value)
+
+    db = FakeDB()
+    _seed(db, phone="+919000000000")
+    if channel.startswith("gmail"):
+        db.users.update_one(
+            {"_id": ObjectId(OWNER)},
+            {"$set": {"gmail": {"status": "connected"}}},
+        )
+    _add_memory(db)
+    _add_meeting(db, meeting_at)
+
+    brevo = mock.Mock(return_value=True)
+    gmail = mock.Mock(return_value=(channel == "gmail"))
+    wa_template = mock.Mock(return_value=True)
+    wa_helper = mock.Mock(return_value=True)
+    wa_text = mock.Mock(return_value=True)
+    monkeypatch.setattr(email_mod, "send_reminder_email", brevo)
+    monkeypatch.setattr(rm_mod.gmail_send, "send_html", gmail)
+    monkeypatch.setattr(rm_mod.whatsapp, "send_reminder_template", wa_template)
+    monkeypatch.setattr(rm_mod, "_send_reminder_whatsapp", wa_helper)
+    monkeypatch.setattr(rm_mod.whatsapp, "send_message", wa_text)
+
+    with caplog.at_level(logging.INFO, logger="reminders"):
+        assert _generate(db) == 1
+        n = db.notifications.find_one({"type": "meeting_reminder"})
+        assert n["stage"] == stage
+        assert n["delivery_status"] == "delivered"
+        assert n["delivery_errors"] == []
+        assert n["email_sent"] is True
+        assert n["whatsapp_sent"] is False
+        assert n["next_attempt_at"] is None
+
+        sweep = rm_mod.sweep_all_orgs(db, NOW + timedelta(minutes=30))
+        assert sweep["created"] == 0
+        assert sweep["retried"] == 0
+
+    skipped_lines = [
+        m for m in caplog.messages
+        if m == "reminder_whatsapp=skipped reason=disabled"
+    ]
+    assert len(skipped_lines) == 1
+    wa_template.assert_not_called()
+    wa_helper.assert_not_called()
+    wa_text.assert_not_called()
+
+    if channel == "gmail":
+        assert gmail.call_count == 1
+        brevo.assert_not_called()
+    elif channel == "gmail_fallback":
+        assert gmail.call_count == 1
+        assert brevo.call_count == 1
+    else:
+        gmail.assert_not_called()
+        assert brevo.call_count == 1
+
+    assert len([d for d in db.notifications._docs if d["type"] == "meeting_reminder"]) == 1
+
+
+def test_whatsapp_disabled_never_retries_prior_whatsapp_only_failure(monkeypatch):
+    db = FakeDB()
+    _seed(db, phone="+919000000000")
+    _add_memory(db)
+    _add_meeting(db, "2026-08-30T09:30:00")
+
+    import whatsapp as wa_mod
+    wa = mock.Mock(return_value=False)
+    send = mock.Mock(return_value=True)
+    monkeypatch.setenv("WHATSAPP_REMINDERS_ENABLED", "true")
+    monkeypatch.setattr(email_mod, "send_reminder_email", send)
+    monkeypatch.setattr(wa_mod, "send_reminder_template", wa)
+
+    assert _generate(db) == 1
+    n = db.notifications.find_one({"type": "meeting_reminder"})
+    assert n["delivery_status"] == "failed"
+    assert n["delivery_errors"] == ["whatsapp"]
+    assert n["email_sent"] is True
+
+    monkeypatch.setenv("WHATSAPP_REMINDERS_ENABLED", "false")
+    wa.reset_mock()
+    send.reset_mock()
+
+    assert rm_mod.retry_pending_deliveries(db, ORG_A, NOW + timedelta(minutes=6)) == 1
+    n = db.notifications.find_one({"type": "meeting_reminder"})
+    assert n["delivery_status"] == "delivered"
+    assert n["delivery_errors"] == []
+    assert n["next_attempt_at"] is None
+    wa.assert_not_called()
+    send.assert_not_called()
+
+    sweep = rm_mod.sweep_all_orgs(db, NOW + timedelta(minutes=30))
+    assert sweep["created"] == 0
+    assert sweep["retried"] == 0
+    wa.assert_not_called()
+    send.assert_not_called()
 
 
 # ── Opt-out preference ──────────────────────────────────────────────────
@@ -529,6 +648,7 @@ def test_opted_out_logs_skip_reason(caplog, monkeypatch):
 
 def test_email_ok_whatsapp_4xx_only_one_email_across_retries(monkeypatch):
     """Test (a): email ok + WhatsApp 4xx -> exactly 1 email sent total across 5 sweeps."""
+    monkeypatch.setenv("WHATSAPP_REMINDERS_ENABLED", "true")
     db = FakeDB()
     _seed(db, phone="+919000000000")
     _add_memory(db)
@@ -568,6 +688,7 @@ def test_email_ok_whatsapp_4xx_only_one_email_across_retries(monkeypatch):
 
 def test_whatsapp_5xx_then_success_on_retry(monkeypatch):
     """Test (b): WhatsApp 5xx then success on retry -> email sent once, WhatsApp sent once."""
+    monkeypatch.setenv("WHATSAPP_REMINDERS_ENABLED", "true")
     db = FakeDB()
     _seed(db, phone="+919000000000")
     _add_memory(db)
@@ -612,6 +733,7 @@ def test_whatsapp_5xx_then_success_on_retry(monkeypatch):
 
 def test_email_fail_then_success_whatsapp_not_resent_if_succeeded(monkeypatch):
     """Test (c): email fail then success on retry -> WhatsApp not re-sent if it already succeeded."""
+    monkeypatch.setenv("WHATSAPP_REMINDERS_ENABLED", "true")
     db = FakeDB()
     _seed(db, phone="+919000000000")
     _add_memory(db)

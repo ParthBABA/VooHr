@@ -394,7 +394,7 @@ function maybeSyncTimezone(meData) {
               <label class="toggle-row">
                 <span class="toggle-label"><span class="toggle-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg></span>
                   <span class="toggle-title">Meeting reminders</span>
-                  <span class="toggle-desc">Get an email and WhatsApp reminder before your scheduled employee meetings.</span>
+                  <span class="toggle-desc">Get an email reminder before your scheduled employee meetings.</span>
                 </span>
                 <span class="toggle-switch">
                   <input type="checkbox" id="notifMeetingReminders" checked>
@@ -498,7 +498,7 @@ function maybeSyncTimezone(meData) {
                 </span>
               </div>
 
-              <p class="st-help">Verify a phone number to (1) dictate sessions by messaging your VooVr WhatsApp number and (2) receive meeting-reminder texts. A one-time code is sent to the number over WhatsApp itself.</p>
+              <p class="st-help">Verify a phone number to dictate sessions by messaging the VooVr WhatsApp number. A one-time code is sent to the number over WhatsApp itself.</p>
 
               <div class="st-int__actions">
                 <div class="st-form-row">
@@ -1237,7 +1237,7 @@ function clearFieldError(input){
 })();
 
 /* ── WHATSAPP NUMBER LINKING: verify a phone number via one-time code sent
-     over WhatsApp (enables dictation intake + meeting-reminder texts) ── */
+     over WhatsApp (enables dictation intake) ── */
 (function(){
   var phoneInp = document.getElementById('waPhoneInput');
   if (!phoneInp) return;

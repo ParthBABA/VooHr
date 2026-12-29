@@ -505,8 +505,8 @@ def update_organization_notification_prefs():
 
 @api_bp.route("/user/notification-prefs")
 def get_user_notification_prefs():
-    """Per-user notification preferences (meeting-reminder email/WhatsApp
-    opt-out). Stored on the user doc, distinct from org-level prefs."""
+    """Per-user notification preferences (meeting-reminder email opt-out).
+    Stored on the user doc, distinct from org-level prefs."""
     user_id = _check_auth()
     if not user_id:
         return jsonify({"error": "not_authenticated"}), 401
@@ -630,7 +630,7 @@ def update_user_timezone():
     return jsonify({"ok": True, "timezone": tz, "source": source})
 
 
-# ── WhatsApp number linking (dictation intake + reminder delivery) ─────
+# ── WhatsApp number linking (dictation intake) ──────────────────────────
 # A phone number is stored encrypted on the user doc
 # after being verified with a one-time code sent over WhatsApp itself. This
 # reuses auth_email.py's OTP pattern, keyed on (user_id, phone_hash).

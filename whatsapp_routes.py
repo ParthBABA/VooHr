@@ -27,11 +27,12 @@ Flow (mirrors jobs.py's background translation/TTS jobs):
   1. verify the ``X-Hub-Signature-256`` header on the raw request body
   2. rate‑limit per sender phone number (per hour, DB‑backed)
   3. look up the sender in ``db.users`` by the phone blind index
-  4. if the message is accepted, acknowledge immediately ("Got it — transcribing now...")
+  4. if the message is accepted, mark it read (blue ticks) immediately — no
+     acknowledgement message is sent
   5. do the heavy work (download + STT + session insert) on a daemon thread so
      the webhook answers Meta's POST quickly
   6. on completion, create a "session_ready" in‑app notification (same shape
-     as translation_ready / audio_ready) and a completion WhatsApp message
+     as translation_ready / audio_ready); this is the only success signal
 
 The GET endpoint handles Meta's subscription‑verification handshake, comparing
 ``hub.verify_token`` against ``WHATSAPP_VERIFY_TOKEN``.
@@ -49,7 +50,13 @@ from extensions import check_rate_limit, get_db, record_rate_limit_event
 from providers import get_stt_provider
 from sessions import MAX_RAW_TEXT_BYTES, _insert_session_doc
 from blind_index import blind_index
-from whatsapp import download_media, normalize_phone, send_message, verify_webhook_signature
+from whatsapp import (
+    download_media,
+    mark_read,
+    normalize_phone,
+    send_message,
+    verify_webhook_signature,
+)
 
 whatsapp_bp = Blueprint("whatsapp", __name__)
 logger = logging.getLogger(__name__)
@@ -64,7 +71,6 @@ _WHATSAPP_INBOUND_WINDOW = 3600 # 1 hour
 _WHATSAPP_HELP_MAX = 1
 _WHATSAPP_HELP_WINDOW = 21600   # 6 hours
 
-_ACK_TEXT = "Got it — transcribing now..."
 _HELP_TEXT = (
     "Hi! Employee ka voice note ya message forward kijiye, "
     "ya '/note <text>' likh ke bhejiye. Isse VooVr me save hoga.\n\n"
@@ -109,15 +115,6 @@ def _decode_document_bytes(data: bytes) -> str | None:
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
-
-
-def _intake_page_url() -> str:
-    """Deep link to the notifications page (Activities tab) where the
-    completed session shows up."""
-    base = (
-        os.environ.get("CLIENT_URL") or os.environ.get("SITE_URL") or ""
-    ).strip().rstrip("/")
-    return f"{base}/notifications" if base else "/notifications"
 
 
 @whatsapp_bp.route("/whatsapp/webhook", methods=["GET"])
@@ -170,7 +167,7 @@ def webhook_receive():
 
 def _handle_inbound_message(db, msg) -> None:
     """Route a single inbound message: rate-limit, resolve the user,
-    decide whether to accept, ack only on acceptance, then dispatch work."""
+    decide whether to accept, mark read on acceptance, then dispatch work."""
     sender = msg.get("from") or ""
     phone = normalize_phone(sender)
     if not phone:
@@ -271,8 +268,8 @@ def _handle_inbound_message(db, msg) -> None:
         return
 
     if accepted:
+        mark_read(msg.get("id") or "")
         record_rate_limit_event(db, key, ttl_seconds=_WHATSAPP_INBOUND_WINDOW)
-        send_message(phone, _ACK_TEXT)
         if thread_target:
             threading.Thread(
                 target=thread_target,
@@ -305,7 +302,7 @@ def _process_voice_note(db, user, phone, media_id, mime_type, stt) -> None:
             recording_type=mime_type or "audio",
             language="en",
         )
-        _finish_intake(db, user, session, phone)
+        _finish_intake(db, user, session)
     except Exception:
         logger.exception("whatsapp_intake=audio_failed phone_set=True")
         send_message(phone, "Something went wrong while transcribing that note. Please try again.")
@@ -330,7 +327,7 @@ def _process_text(db, user, phone, text) -> None:
             recording_type="text",
             language="en",
         )
-        _finish_intake(db, user, session, phone)
+        _finish_intake(db, user, session)
     except Exception:
         logger.exception("whatsapp_intake=text_failed phone_set=True")
         send_message(phone, "Something went wrong while saving that message. Please try again.")
@@ -363,7 +360,7 @@ def _process_document_text(db, user, phone, media_id) -> None:
             recording_type="text",
             language="en",
         )
-        _finish_intake(db, user, session, phone)
+        _finish_intake(db, user, session)
     except Exception:
         logger.exception("whatsapp_intake=document_text_failed phone_set=True")
         send_message(phone, "Something went wrong while saving that document. Please try again.")
@@ -393,27 +390,22 @@ def _process_document_audio(db, user, phone, media_id, mime_type, stt) -> None:
             recording_type=mime_type or "audio",
             language="en",
         )
-        _finish_intake(db, user, session, phone)
+        _finish_intake(db, user, session)
     except Exception:
         logger.exception("whatsapp_intake=document_audio_failed phone_set=True")
         send_message(phone, "Something went wrong while transcribing that audio file. Please try again.")
 
 
-def _finish_intake(db, user, session, phone) -> None:
-    """Create the session_ready in-app notification and tell the sender."""
+def _finish_intake(db, user, session) -> None:
+    """Create the session_ready in-app notification (the only success signal)."""
     _notify_session_ready(db, user, session)
-    send_message(
-        phone,
-        "Done! Your dictation session is ready on VooVr. "
-        f"View it under Activities: {_intake_page_url()}",
-    )
 
 
 def _notify_session_ready(db, user, session) -> None:
     """Insert a "session_ready" notification with the same shape as the
     translation_ready / audio_ready notifications (jobs.py) so it renders as
     an Activity on /notifications. Best effort: a write failure is logged and
-    swallowed and never surfaces on the WhatsApp reply the user already got."""
+    swallowed so it never breaks intake after the session is saved."""
     try:
         org_id = user.get("org_id")
         session_id = session["_id"]

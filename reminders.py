@@ -18,6 +18,10 @@ A surfaced item is one of:
 An item stops being surfaced the moment it is explicitly COMPLETED or
 CANCELLED (or, for openers/questions, explicitly USED) — nothing here changes
 those states.
+
+Meeting reminders are delivered in-app and by email (Gmail when connected,
+otherwise Brevo). Legacy WhatsApp reminder delivery is off by default and runs
+only when ``WHATSAPP_REMINDERS_ENABLED`` is explicitly enabled.
 """
 import logging
 import os
@@ -58,7 +62,7 @@ GMAIL_REMINDER_STAGES = {"soon_1h", "day_of", "upcoming_24h"}
 # (sweep threshold) so the two stay consistent.
 MEETING_MISSED_GRACE = timedelta(hours=2)
 
-# Out-of-app delivery retry policy (email/WhatsApp).  In-app notifications are
+# Out-of-app delivery retry policy (email + optional WhatsApp). In-app notifications are
 # the record itself and always "delivered"; only external channels are retried.
 # Each failure backs off exponentially from REMINDER_BACKOFF_BASE, capped at
 # REMINDER_BACKOFF_CAP, and stops after REMINDER_MAX_ATTEMPTS — at which point a
@@ -121,8 +125,8 @@ def surface_items(memory, upcoming_emp_ids, now):
         if m.get("archive"):
             continue
         # An unconfirmed AI suggestion is never surfaced: nobody has vouched
-        # for it yet, so it must not appear as a fact in front of HR or reach
-        # the employee over email/WhatsApp. It stays visible only in the
+        # for it yet, so it must not appear as a fact in front of HR or be sent
+        # in an external reminder. It stays visible only in the
         # Meeting Tracker's "AI suggestions" block until it is confirmed.
         if is_ai_suggestion(m):
             continue
@@ -222,7 +226,7 @@ def _reminder_summary(it) -> str:
     return f"{label} {it['status'].lower()}: {it['content']}{suffix}"
 
 
-# ── Delivery channels (email + WhatsApp-on-top of in-app notifications) ───
+# ── Delivery channels (email + optional WhatsApp on top of in-app) ───────
 
 
 def _meeting_owner(db, org_id, meeting):
@@ -261,18 +265,25 @@ def _user_email(user) -> str | None:
 
 
 def _meeting_reminders_enabled(user) -> bool:
-    """User-level opt-out for email/WhatsApp meeting reminders. Defaults to
-    True — in-app notifications are never gated by this."""
+    """User-level opt-out for external meeting reminders (email, plus legacy
+    WhatsApp when enabled). Defaults to True — in-app notifications are never
+    gated by this."""
     if not user:
         return True
     prefs = user.get("notification_prefs") or {}
     return bool(prefs.get("meeting_reminders", True))
 
 
+def _whatsapp_reminders_enabled() -> bool:
+    return os.environ.get("WHATSAPP_REMINDERS_ENABLED", "false").strip().lower() in (
+        "1", "true", "yes",
+    )
+
+
 def _reminder_phone_number(user) -> str | None:
-    """Verified phone number for WhatsApp delivery (from the WhatsApp intake
-    feature's settings field). Returns None when the intake integration has not
-    stored one yet."""
+    """Verified phone number used for legacy WhatsApp reminders only when
+    WHATSAPP_REMINDERS_ENABLED is on (from the dictation settings field).
+    Returns None when no verified phone is stored."""
     return get_user_phone(user)
 
 
@@ -365,11 +376,14 @@ def _whatsapp_reminder_text(employee_name, meeting_time, items: list, stage, tzn
 
 
 def _send_reminder_whatsapp(to_phone: str, text: str) -> bool:
-    """Send a reminder text via the WhatsApp Cloud API helper.
+    """Send a legacy reminder text via WhatsApp when explicitly enabled.
 
     Returns True/False; every failure is logged and swallowed by the caller
     (a bad number or dead provider must never block reminder generation).
     """
+    if not _whatsapp_reminders_enabled():
+        logger.info("reminder_whatsapp=skipped reason=disabled")
+        return False
     if not to_phone:
         return False
     if not os.environ.get("WHATSAPP_ACCESS_TOKEN"):
@@ -382,10 +396,12 @@ def _send_reminder_whatsapp(to_phone: str, text: str) -> bool:
 
 
 def _deliver_reminder_channels(db, org_id, meeting, items: list, stage, skip_email=False, skip_whatsapp=False):
-    """Send email + WhatsApp for one meeting reminder and report per-channel status.
+    """Send external channels for one meeting reminder and report status.
 
-    items is a list of surfaced item dicts (may be empty). The reminder is
-    always created in-app; external channels are best-effort.
+    External channels are Gmail/Brevo email plus optional legacy WhatsApp
+    (only when WHATSAPP_REMINDERS_ENABLED is true). The reminder is always
+    created in-app; external channels are best-effort. Disabled or skipped
+    WhatsApp is never treated as a failure and never triggers a retry.
 
     Every failure is logged and swallowed — a bad address or a dead provider
     must never block the in-app notification or crash reminder generation.
@@ -397,7 +413,7 @@ def _deliver_reminder_channels(db, org_id, meeting, items: list, stage, skip_ema
 
     Returns ``{"ok", "wanted", "email_sent", "whatsapp_sent", "errors",
               "whatsapp_permanent_failure"}``:
-      ``wanted``   — how many external channels had a destination (0 → ok).
+      ``wanted``   — enabled external channels with a destination not skipped.
       ``ok``       — all wanted channels succeeded (or none were wanted).
       ``errors``   — short human reasons for what failed (for notifications).
       ``whatsapp_permanent_failure`` — True if WhatsApp failed permanently (no retry).
@@ -453,6 +469,9 @@ def _deliver_reminder_channels(db, org_id, meeting, items: list, stage, skip_ema
     whatsapp_sent = False
     errors = []
     whatsapp_permanent_failure = False
+    whatsapp_enabled = _whatsapp_reminders_enabled()
+    if not whatsapp_enabled:
+        logger.info("reminder_whatsapp=skipped reason=disabled")
 
     # Day_of stage: no external delivery (email/WhatsApp)
     external_stages = {"upcoming_24h", "soon_1h"}
@@ -511,7 +530,7 @@ def _deliver_reminder_channels(db, org_id, meeting, items: list, stage, skip_ema
         )
 
     phone = _reminder_phone_number(user)
-    if phone and is_external_stage and not skip_whatsapp:
+    if phone and is_external_stage and not skip_whatsapp and whatsapp_enabled:
         # Build when_phrase per stage using owner's timezone
         from email_service import format_local
         if meeting_time:
@@ -572,24 +591,16 @@ def _deliver_reminder_channels(db, org_id, meeting, items: list, stage, skip_ema
             stage, meeting.get("_id"), org_id,
         )
 
-    # Adjust wanted count for permanent WhatsApp failure (don't count as wanted if permanent failure)
-    wanted = (1 if (owner_email and is_external_stage) else 0)
-    if phone and is_external_stage:
-        if whatsapp_permanent_failure:
-            # Permanent failure - don't count WhatsApp as wanted, treat as if no destination
-            pass
-        else:
-            wanted += 1
-    
-    if wanted == 0:
-        ok = True
-    else:
-        email_ok = email_sent or not (owner_email and is_external_stage)
-        whatsapp_ok = True
-        if phone and is_external_stage and not whatsapp_permanent_failure:
-            whatsapp_ok = whatsapp_sent
-        ok = email_ok and whatsapp_ok
-    
+    email_required = bool(owner_email and is_external_stage and not skip_email)
+    whatsapp_required = bool(
+        phone and is_external_stage and whatsapp_enabled
+        and not whatsapp_permanent_failure and not skip_whatsapp
+    )
+    wanted = int(email_required) + int(whatsapp_required)
+    email_ok = email_sent or not email_required
+    whatsapp_ok = whatsapp_sent or not whatsapp_required
+    ok = email_ok and whatsapp_ok
+
     return {"ok": ok, "wanted": wanted, "email_sent": email_sent,
             "whatsapp_sent": whatsapp_sent, "errors": list(dict.fromkeys(errors)),
             "whatsapp_permanent_failure": whatsapp_permanent_failure}
@@ -659,7 +670,7 @@ def _modified_count(res):
 
 def _note_delivery_failure(db, org_id, meeting, reminder_nid, stage, now):
     """Record one 'external delivery exhausted' notification per reminder so
-    the owner learns an email/WhatsApp ping never made it out. Idempotent via
+    the owner learns an external reminder never made it out. Idempotent via
     the event_key dedup; the in-app notification itself is always delivered."""
     if db.notifications.find_one({
         "org_id": ObjectId(org_id),
@@ -671,7 +682,7 @@ def _note_delivery_failure(db, org_id, meeting, reminder_nid, stage, now):
         "org_id": ObjectId(org_id),
         "type": "delivery_failed",
         "headline": "A reminder could not be delivered",
-        "summary": "Email/WhatsApp delivery failed repeatedly for a meeting reminder.",
+        "summary": "External delivery failed repeatedly for a meeting reminder.",
         "confidence": 0,
         "employee_id": meeting.get("employee_id"),
         "source_session_id": None,
@@ -742,12 +753,15 @@ def retry_pending_deliveries(db, org_id, now=None) -> int:
     WhatsApp retries capped at 3 attempts. Permanent WhatsApp failures
     (missing template, 4xx except 429, Meta codes 131047/132000/132001)
     stop retries for WhatsApp and mark notification delivered if email succeeded.
+    When WHATSAPP_REMINDERS_ENABLED is off, WhatsApp is never attempted and
+    never counts toward pending retries.
 
     For meeting-level reminders (memory_id=None), items are loaded from
     notification.item_ids. For per-item reminders (memory_id set), the single
     memory item is loaded. Neither case skips due to empty items.
     """
     now = now or _now()
+    whatsapp_enabled = _whatsapp_reminders_enabled()
     org_oid = ObjectId(org_id)
     pending = list(db.notifications.find({
         "org_id": org_oid,
@@ -808,6 +822,8 @@ def retry_pending_deliveries(db, org_id, now=None) -> int:
         # Permanent WhatsApp failure: don't retry WhatsApp at all
         if n.get("whatsapp_permanent_failure"):
             skip_whatsapp = True
+        if not whatsapp_enabled:
+            skip_whatsapp = True
 
         status = _deliver_reminder_channels(
             db, org_id, meeting, items, n.get("stage"),
@@ -844,7 +860,10 @@ def retry_pending_deliveries(db, org_id, now=None) -> int:
             owner_email = _user_email(user) if user else None
             phone = _reminder_phone_number(user) if user else None
             needs_email_retry = owner_email and not email_done
-            needs_whatsapp_retry = phone and not whatsapp_done and not whatsapp_permanent and not whatsapp_capped
+            needs_whatsapp_retry = bool(
+                whatsapp_enabled and phone and not whatsapp_done
+                and not whatsapp_permanent and not whatsapp_capped
+            )
         else:
             needs_email_retry = False
             needs_whatsapp_retry = False

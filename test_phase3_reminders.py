@@ -15,6 +15,7 @@ Verifies (hand-rolled in-memory Mongo facade + Flask test client, no live DB):
   - explicit-only status transitions (nothing auto-completes)
 """
 from datetime import datetime, timezone, timedelta
+from unittest import mock
 from bson import ObjectId
 
 import pytest
@@ -429,3 +430,67 @@ def test_explicit_only_no_auto_complete(client, fake):
     client.post("/api/reminders/generate")
     doc = fake.conversation_memory.find_one({"_id": c_id})
     assert doc["status"] == "PENDING"
+
+
+# ── WhatsApp reminder feature flag ───────────────────────────────────────
+
+@pytest.mark.parametrize(
+    "value,expected",
+    [
+        (None, False),
+        ("", False),
+        ("0", False),
+        ("false", False),
+        ("no", False),
+        ("on", False),
+        ("1", True),
+        ("true", True),
+        ("TRUE", True),
+        ("Yes", True),
+        (" yes ", True),
+    ],
+)
+def test_whatsapp_reminders_flag_values(monkeypatch, value, expected):
+    if value is None:
+        monkeypatch.delenv("WHATSAPP_REMINDERS_ENABLED", raising=False)
+    else:
+        monkeypatch.setenv("WHATSAPP_REMINDERS_ENABLED", value)
+    assert rm_mod._whatsapp_reminders_enabled() is expected
+
+
+@pytest.mark.parametrize(
+    "stage,meeting_at",
+    [("soon_1h", "2026-08-30T09:30:00"), ("upcoming_24h", "2026-08-31T05:00:00")],
+)
+def test_generate_route_flag_off_never_calls_whatsapp_or_retries(
+    client, fake, monkeypatch, stage, meeting_at
+):
+    monkeypatch.setenv("WHATSAPP_REMINDERS_ENABLED", "false")
+    monkeypatch.setattr(rm_mod, "_now", lambda: NOW)
+    fake.users.update_one(
+        {"_id": ObjectId(ADMIN_USER)},
+        {"$set": {"email": "owner@example.com", "phone_number": "+919000000000"}},
+    )
+    mid = add_meeting(fake, scheduled_at=meeting_at)
+    fake.meetings.update_one({"_id": mid}, {"$set": {"created_by": ObjectId(ADMIN_USER)}})
+    add_memory(fake)
+
+    wa = mock.Mock(return_value=True)
+    send = mock.Mock(return_value=True)
+    monkeypatch.setattr(rm_mod.whatsapp, "send_reminder_template", wa)
+    monkeypatch.setattr(rm_mod, "_send_reminder_whatsapp", wa)
+    monkeypatch.setattr(rm_mod.email_service, "send_reminder_email", send)
+
+    r1 = client.post("/api/reminders/generate")
+    assert r1.status_code == 200
+    assert r1.get_json()["created"] == 1
+    n = fake.notifications.find_one({"type": "meeting_reminder"})
+    assert n["stage"] == stage
+    assert n["delivery_status"] == "delivered"
+    assert n["delivery_errors"] == []
+
+    r2 = client.post("/api/reminders/generate")
+    assert r2.get_json()["created"] == 0
+    assert rm_mod.retry_pending_deliveries(fake, ORG_A, NOW + timedelta(minutes=10)) == 0
+    wa.assert_not_called()
+    assert send.call_count == 1
