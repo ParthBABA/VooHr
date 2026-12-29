@@ -1,5 +1,13 @@
-"""Read-only diagnostics for the configured WhatsApp Cloud API number."""
+"""Read-only-by-default WhatsApp Cloud API and inbound webhook diagnostics.
 
+Checks the sender phone-number verdict and OTP template (as before) plus
+webhook/inbound readiness: placeholder guard, WABA token access, phone-number
+ownership, app subscription, webhook env vars, and an optional public webhook
+handshake self-test. Only ``--subscribe`` performs a write (one POST to Meta's
+``subscribed_apps`` endpoint); every other request is a GET.
+"""
+
+import argparse
 import os
 import sys
 from pathlib import Path
@@ -21,11 +29,44 @@ PHONE_FIELDS = (
     "code_verification_status,platform_type,throughput"
 )
 TIMEOUT = 15
+SELF_TEST_CHALLENGE = "12345"
+SELF_TEST_PATH = "/api/whatsapp/webhook"
+PLACEHOLDER_VARS = (
+    "WHATSAPP_ACCESS_TOKEN",
+    "WHATSAPP_BUSINESS_ACCOUNT_ID",
+    "WHATSAPP_PHONE_NUMBER_ID",
+)
+PHONE_LIST_FIELDS = "id,display_phone_number,verified_name,status"
+REMINDER_NOTE = (
+    "Also confirm in Meta Dashboard > WhatsApp > Configuration that the "
+    "callback URL is saved and the `messages` field is subscribed "
+    "(this cannot be read via API here)."
+)
 
 
 def _redact(value, token):
     text = str(value)
     return text.replace(token, "[REDACTED]") if token else text
+
+
+def _redact_secrets(value, token=None):
+    """Scrub any configured token/app secret/verify token from dynamic text."""
+    secrets = set()
+    for candidate in (
+        token,
+        os.environ.get("WHATSAPP_ACCESS_TOKEN"),
+        os.environ.get("WHATSAPP_APP_SECRET"),
+        os.environ.get("WHATSAPP_VERIFY_TOKEN"),
+    ):
+        if candidate:
+            secrets.add(str(candidate))
+            if str(candidate).strip():
+                secrets.add(str(candidate).strip())
+    text = str(value)
+    for secret in sorted(secrets, key=len, reverse=True):
+        if secret:
+            text = text.replace(secret, "[REDACTED]")
+    return " ".join(text.split())
 
 
 def _response_data(response):
@@ -52,9 +93,9 @@ def _report_http_error(response, token):
     message = error.get("message", "No error message returned.")
     print(
         "Meta API error: "
-        f"code={_redact(code, token)} "
-        f"subcode={_redact(subcode, token)} "
-        f"message={_redact(message, token)}"
+        f"code={_redact_secrets(code, token)} "
+        f"subcode={_redact_secrets(subcode, token)} "
+        f"message={_redact_secrets(message, token)}"
     )
     print(f"Hint: {_error_hint(code)}")
 
@@ -86,7 +127,7 @@ def _report_number(data, token):
         "quality_rating",
     ):
         value = data.get(field) or "not returned"
-        print(f"{field}: {_redact(value, token)}")
+        print(f"{field}: {_redact_secrets(value, token)}")
 
     verified_name = str(data.get("verified_name") or "")
     display_number = str(data.get("display_phone_number") or "")
@@ -107,12 +148,12 @@ def _report_number(data, token):
     blockers = []
     if status.upper() != "CONNECTED":
         blockers.append(
-            f"status is {_redact(status or 'missing', token)} (must be CONNECTED)"
+            f"status is {_redact_secrets(status or 'missing', token)} (must be CONNECTED)"
         )
     if name_status.upper() != "APPROVED":
         blockers.append(
             "name_status is "
-            f"{_redact(name_status or 'missing', token)} (must be APPROVED)"
+            f"{_redact_secrets(name_status or 'missing', token)} (must be APPROVED)"
         )
     print(f"VERDICT: PRODUCTION NUMBER, NOT READY ({'; '.join(blockers)})")
 
@@ -145,10 +186,10 @@ def _report_template(waba_id, template_name, language, token):
         print("OTP template: NOT FOUND")
         return True
 
-    actual_status = _redact(template.get("status") or "not returned", token)
-    actual_language = _redact(template.get("language") or "not returned", token)
-    category = _redact(template.get("category") or "not returned", token)
-    language = _redact(language, token)
+    actual_status = _redact_secrets(template.get("status") or "not returned", token)
+    actual_language = _redact_secrets(template.get("language") or "not returned", token)
+    category = _redact_secrets(template.get("category") or "not returned", token)
+    language = _redact_secrets(language, token)
     language_match = actual_language == language
     print(
         "OTP template: FOUND; "
@@ -160,35 +201,307 @@ def _report_template(waba_id, template_name, language, token):
     return True
 
 
-def main():
-    load_dotenv()
-    token = os.environ.get("WHATSAPP_ACCESS_TOKEN", "").strip()
-    phone_number_id = os.environ.get("WHATSAPP_PHONE_NUMBER_ID", "").strip()
-    missing = [
-        name
-        for name, value in (
-            ("WHATSAPP_ACCESS_TOKEN", token),
-            ("WHATSAPP_PHONE_NUMBER_ID", phone_number_id),
-        )
-        if not value
-    ]
-    if missing:
-        for name in missing:
-            print(f"{name} is missing.", file=sys.stderr)
-        return 2
+def _looks_bad_value(raw: str) -> bool:
+    return (
+        not raw
+        or "<" in raw
+        or ">" in raw
+        or any(ch.isspace() for ch in raw)
+    )
 
+
+def _graph_get(url, token, params=None):
+    """Read-only GET returning ``(data, status_code, error_info)``.
+
+    Never prints URLs, tokens, or raw response bodies. ``error_info`` is a dict
+    with ``code`` (and ``network`` for transport failures) on failure.
+    """
+    kwargs = {
+        "headers": {"Authorization": f"Bearer {token}"},
+        "timeout": TIMEOUT,
+    }
+    if params is not None:
+        kwargs["params"] = params
+    try:
+        response = requests.get(url, **kwargs)
+    except requests.RequestException as exc:
+        return None, None, {"network": type(exc).__name__}
+
+    data = _response_data(response)
+    error = data.get("error") if isinstance(data.get("error"), dict) else None
+    if response.status_code >= 400 or error is not None:
+        code = (error or {}).get("code", response.status_code)
+        return None, response.status_code, {"code": code}
+    return data, response.status_code, None
+
+
+def _graph_error_hint(info) -> str:
+    info = info or {}
+    if info.get("network"):
+        return f"Meta API request failed ({info['network']}); check network access"
+    code = info.get("code", "unknown")
+    safe_code = str(code) if str(code).isdigit() else "unknown"
+    if safe_code == "190":
+        return (
+            "token invalid or expired: create a System User token "
+            "(Meta error code=190)"
+        )
+    if safe_code in ("100", "200"):
+        return (
+            "token has no access to this WABA ID: grant the System User access "
+            f"to this WhatsApp Business Account (Meta error code={safe_code})"
+        )
+    return (
+        f"Meta API returned error code={safe_code}; check token permissions "
+        "and WABA ID"
+    )
+
+
+def _data_list(data) -> list:
+    items = (data or {}).get("data")
+    return [item for item in items if isinstance(item, dict)] if isinstance(items, list) else []
+
+
+def _check_subscribed_apps(waba_id, token) -> bool:
+    data, _status, error = _graph_get(
+        f"{GRAPH_BASE}/{waba_id}/subscribed_apps", token
+    )
+    if error is not None or data is None:
+        print(f"App subscribed to WABA: FAIL - {_graph_error_hint(error)}")
+        return False
+    apps = _data_list(data)
+    if not apps:
+        print(
+            "App subscribed to WABA: FAIL - incoming messages will never reach "
+            "the webhook; run with --subscribe"
+        )
+        return False
+    names = []
+    for app in apps:
+        nested = app.get("app") if isinstance(app.get("app"), dict) else {}
+        name = app.get("name") or nested.get("name") or app.get("id") or "unnamed"
+        names.append(_redact_secrets(name, token))
+    print(
+        "App subscribed to WABA: OK - subscribed apps: "
+        + (", ".join(n for n in names if n) or "unnamed")
+    )
+    return True
+
+
+def _subscribe_app(waba_id, token) -> bool:
+    try:
+        response = requests.post(
+            f"{GRAPH_BASE}/{waba_id}/subscribed_apps",
+            headers={"Authorization": f"Bearer {token}"},
+            timeout=TIMEOUT,
+        )
+    except requests.RequestException as exc:
+        print(
+            f"Subscribe app (--subscribe): FAIL - success=false - "
+            f"Meta request failed ({type(exc).__name__})"
+        )
+        return False
+
+    data = _response_data(response)
+    ok = 200 <= response.status_code < 300 and data.get("success", True) is not False
+    if ok:
+        print("Subscribe app (--subscribe): OK - success=true")
+        return True
+
+    error = data.get("error") if isinstance(data.get("error"), dict) else {}
+    raw_code = error.get("code", response.status_code)
+    code = str(raw_code) if str(raw_code).isdigit() else "unknown"
+    message = _redact_secrets(
+        error.get("message") or "app subscription failed", token
+    )
+    print(
+        "Subscribe app (--subscribe): FAIL - success=false - "
+        f"Meta error code={code} message={message}"
+    )
+    return False
+
+
+def _is_html_response(response, text: str) -> bool:
+    headers = getattr(response, "headers", None)
+    content_type = headers.get("Content-Type", "") if isinstance(headers, dict) else ""
+    lowered = (text or "").lstrip().lower()
+    return (
+        "text/html" in str(content_type).lower()
+        or lowered.startswith("<!doctype html")
+        or lowered.startswith("<html")
+    )
+
+
+def _self_test_public_webhook(verify_value: str) -> bool | None:
+    """Returns True/False for pass/fail, or None when SKIPPED."""
+    public_url = (os.environ.get("WEBHOOK_PUBLIC_URL") or "").strip()
+    if not public_url:
+        print(
+            "Public webhook self-test: SKIPPED - set WEBHOOK_PUBLIC_URL "
+            "(for example https://my-domain.com) to test the live callback URL"
+        )
+        return None
+    if not verify_value:
+        print(
+            "Public webhook self-test: SKIPPED - set WHATSAPP_VERIFY_TOKEN "
+            "first so the handshake can be tested"
+        )
+        return None
+
+    base = public_url.rstrip("/")
+    url = base if base.endswith(SELF_TEST_PATH) else f"{base}{SELF_TEST_PATH}"
+    params = {
+        "hub.mode": "subscribe",
+        "hub.verify_token": verify_value,
+        "hub.challenge": SELF_TEST_CHALLENGE,
+    }
+    try:
+        response = requests.get(url, params=params, timeout=TIMEOUT)
+    except requests.RequestException as exc:
+        print(
+            "Public webhook self-test: FAIL - server not reachable over valid "
+            f"HTTPS ({type(exc).__name__})"
+        )
+        return False
+
+    status = response.status_code if isinstance(response.status_code, int) else 0
+    text = getattr(response, "text", None)
+    if not isinstance(text, str):
+        content = getattr(response, "content", None)
+        text = content.decode("utf-8", errors="replace") if isinstance(content, bytes) else ""
+    is_html = _is_html_response(response, text)
+
+    if status == 200 and text == SELF_TEST_CHALLENGE and not is_html:
+        print("Public webhook self-test: OK - live webhook echoed challenge 12345")
+        return True
+    if status == 403:
+        print(
+            "Public webhook self-test: FAIL - verify token mismatch, or "
+            "WHATSAPP_VERIFY_TOKEN not set on the deployed server / server not restarted"
+        )
+        return False
+    if status == 404:
+        print(
+            "Public webhook self-test: FAIL - wrong path (route is "
+            "/api/whatsapp/webhook) or code not deployed"
+        )
+        return False
+    if status >= 500 or is_html:
+        print(
+            "Public webhook self-test: FAIL - a proxy/WAF may be blocking Meta "
+            f"(HTTP {status})"
+        )
+        return False
+    print(
+        f"Public webhook self-test: FAIL - unexpected HTTP {status} or challenge "
+        "body (expected 200 with body 12345)"
+    )
+    return False
+
+
+def run_inbound_checks(token, waba_id, phone_number_id, *, subscribe=False):
+    """Run inbound readiness checks 2-6; returns ``(ready, failed)``."""
+    results = {}
+
+    _data, _status, error = _graph_get(
+        f"{GRAPH_BASE}/{waba_id}", token, params={"fields": "id,name"}
+    )
+    if error is not None or _data is None:
+        results["waba"] = False
+        print(f"Token + WABA access: FAIL - {_graph_error_hint(error)}")
+    else:
+        results["waba"] = True
+        waba_name = _redact_secrets(_data.get("name") or "unnamed", token)
+        print(f"Token + WABA access: OK - WABA reachable (name={waba_name or 'unnamed'})")
+
+    data, _status, error = _graph_get(
+        f"{GRAPH_BASE}/{waba_id}/phone_numbers",
+        token,
+        params={"fields": PHONE_LIST_FIELDS},
+    )
+    if error is not None or data is None:
+        results["phone"] = False
+        print(f"Phone number in WABA: FAIL - {_graph_error_hint(error)}")
+    else:
+        match = next(
+            (
+                item for item in _data_list(data)
+                if str(item.get("id") or "") == phone_number_id
+            ),
+            None,
+        )
+        if match is None:
+            results["phone"] = False
+            print(
+                "Phone number in WABA: FAIL - wrong ID or number is under a "
+                "different WABA (check WHATSAPP_PHONE_NUMBER_ID for this WABA)"
+            )
+        else:
+            results["phone"] = True
+            display = _redact_secrets(
+                match.get("display_phone_number") or "not returned", token
+            )
+            print(
+                "Phone number in WABA: OK - display_phone_number="
+                f"{display} belongs to this WABA"
+            )
+
+    results["subscribed"] = _check_subscribed_apps(waba_id, token)
+    if subscribe:
+        results["subscribe_action"] = _subscribe_app(waba_id, token)
+        results["subscribed"] = _check_subscribed_apps(waba_id, token)
+
+    raw_verify = os.environ.get("WHATSAPP_VERIFY_TOKEN", "")
+    verify_value = raw_verify.strip()
+    results["verify_token"] = bool(verify_value)
+    if not verify_value:
+        print(
+            "WHATSAPP_VERIFY_TOKEN: FAIL - verify token is empty "
+            "(set WHATSAPP_VERIFY_TOKEN to the callback verify token saved in Meta)"
+        )
+    else:
+        print("WHATSAPP_VERIFY_TOKEN: OK - verify token is set")
+
+    raw_secret = os.environ.get("WHATSAPP_APP_SECRET", "")
+    results["app_secret"] = bool(raw_secret.strip())
+    if not results["app_secret"]:
+        print(
+            "WHATSAPP_APP_SECRET: FAIL - app secret is empty; webhook POSTs will "
+            "be rejected (set WHATSAPP_APP_SECRET)"
+        )
+    else:
+        print("WHATSAPP_APP_SECRET: OK - app secret is set")
+
+    if verify_value and raw_verify != verify_value:
+        print(
+            "WARNING: WHATSAPP_VERIFY_TOKEN has leading or trailing whitespace "
+            "(trim it to keep local and Meta settings identical)"
+        )
+
+    results["self_test"] = _self_test_public_webhook(verify_value) is not False
+
+    ready = all(results.values())
+    return ready, not ready
+
+
+def _print_footer(ready: bool) -> None:
+    print(REMINDER_NOTE)
+    print(f"INBOUND READINESS: {'READY' if ready else 'NOT READY'}")
+
+
+def _run_legacy_checks(token, phone_number_id, waba_id) -> bool:
+    """Run the existing phone-number verdict and OTP-template checks."""
     response = _get(
         f"{GRAPH_BASE}/{phone_number_id}",
         token=token,
         params={"fields": PHONE_FIELDS},
     )
-    if response is None:
-        return 1
+    phone_ok = response is not None
+    if phone_ok:
+        _report_number(_response_data(response), token)
+    else:
+        print("Phone number check failed; see Meta API error above.")
 
-    number_data = _response_data(response)
-    _report_number(number_data, token)
-
-    waba_id = os.environ.get("WHATSAPP_BUSINESS_ACCOUNT_ID", "").strip()
     template_name = os.environ.get("WHATSAPP_OTP_TEMPLATE_NAME", "").strip()
     language = os.environ.get("WHATSAPP_OTP_LANG", "").strip()
     if not (waba_id and template_name and language):
@@ -196,10 +509,55 @@ def main():
             "OTP template: NOT CONFIGURED, OTP falls back to plain text and "
             "will fail outside the 24h window"
         )
-        return 0
+        return phone_ok
 
-    return 0 if _report_template(waba_id, template_name, language, token) else 1
+    template_ok = _report_template(waba_id, template_name, language, token)
+    return phone_ok and template_ok
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        description="WhatsApp number, OTP template, and inbound webhook readiness checks."
+    )
+    parser.add_argument(
+        "--subscribe",
+        action="store_true",
+        help="POST once to subscribe the app to the WABA, then check subscribed_apps.",
+    )
+    args, _unknown = parser.parse_known_args(argv)
+    load_dotenv()
+
+    raw_values = {name: os.environ.get(name, "") for name in PLACEHOLDER_VARS}
+    bad = [name for name in PLACEHOLDER_VARS if _looks_bad_value(raw_values[name])]
+    if bad:
+        for name in bad:
+            if not raw_values[name] and name in (
+                "WHATSAPP_ACCESS_TOKEN",
+                "WHATSAPP_PHONE_NUMBER_ID",
+            ):
+                print(f"{name} is missing.", file=sys.stderr)
+            print(
+                f"{name}: FAIL: value looks like a placeholder or has spaces "
+                "(set a real value with no spaces or <...>)"
+            )
+        _print_footer(False)
+        return 2
+
+    token = raw_values["WHATSAPP_ACCESS_TOKEN"]
+    waba_id = raw_values["WHATSAPP_BUSINESS_ACCOUNT_ID"]
+    phone_number_id = raw_values["WHATSAPP_PHONE_NUMBER_ID"]
+
+    legacy_ok = _run_legacy_checks(token, phone_number_id, waba_id)
+
+    print("--- Webhook and inbound readiness ---")
+    inbound_ready, inbound_failed = run_inbound_checks(
+        token, waba_id, phone_number_id, subscribe=args.subscribe
+    )
+    _print_footer(inbound_ready)
+    if inbound_failed or not legacy_ok:
+        return 1
+    return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(main(sys.argv[1:]))

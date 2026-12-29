@@ -156,18 +156,33 @@ Requires these env vars (see `.env.example`):
 
 - `WHATSAPP_ACCESS_TOKEN` — Facebook Graph API system-user access token.
 - `WHATSAPP_PHONE_NUMBER_ID` — numeric ID of the WhatsApp Business number.
+- `WHATSAPP_BUSINESS_ACCOUNT_ID` — numeric WhatsApp Business Account (WABA) ID
+  (used for OTP templates and inbound-readiness checks).
 - `WHATSAPP_VERIFY_TOKEN` — your own random string; echoed in the Meta
   webhook handshake.
 - `WHATSAPP_APP_SECRET` — Meta app secret; verifies inbound signatures.
+- `WEBHOOK_PUBLIC_URL` — optional public origin of the deployed server (for
+  example `https://my-domain.com`); only read by
+  `scripts/check_whatsapp_config.py` to self-test the live webhook handshake.
 - `WHATSAPP_REMINDERS_ENABLED` — optional legacy WhatsApp reminders; defaults
   to `false` (`1`, `true`, or `yes` enables them).
 
 Register the webhook URL `https://<your-domain>/api/whatsapp/webhook` (GET =
 verification, POST = message events) in the Meta developer console.
 
-Run `python scripts/check_whatsapp_config.py` to check whether the configured
-number is a Meta test or production number and to validate the OTP template.
-Run this after changing env vars or going live.
+Run `python scripts/check_whatsapp_config.py` after changing env vars or going
+live. It prints the phone-number verdict and OTP-template status, then a
+**webhook and inbound readiness** section (placeholder guard, token/WABA access,
+phone number belonging to the WABA, app subscription, verify token/app secret,
+and public handshake self-test when `WEBHOOK_PUBLIC_URL` is set) ending with
+`INBOUND READINESS: READY` or `INBOUND READINESS: NOT READY`.
+
+The script is read-only (GET requests only) by default and never prints tokens
+or secrets. Pass `--subscribe` to perform one write — `POST .../subscribed_apps`
+— and then re-check the subscribed app list. Exit codes: `0` all good, `1` a
+check failed, `2` bad/missing core IDs or placeholders (rejected before any
+network call). The final reminder line always notes what still must be confirmed
+manually in Meta Dashboard > WhatsApp > Configuration.
 
 ## Reminder scheduler (self-hosted, in-process)
 
