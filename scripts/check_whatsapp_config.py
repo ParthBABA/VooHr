@@ -9,10 +9,11 @@ handshake self-test. Only ``--subscribe`` performs a write (one POST to Meta's
 
 import argparse
 import os
+import re
 import sys
 from pathlib import Path
 
-from dotenv import load_dotenv
+from dotenv import find_dotenv, load_dotenv
 import requests
 
 
@@ -37,6 +38,12 @@ PLACEHOLDER_VARS = (
     "WHATSAPP_PHONE_NUMBER_ID",
 )
 PHONE_LIST_FIELDS = "id,display_phone_number,verified_name,status"
+EXPECTED_WABA_TYPE = "WhatsAppBusinessAccount"
+WRONG_WABA_TYPE_GUIDANCE = (
+    "In Meta Dashboard > WhatsApp > API Setup copy "
+    "'WhatsApp Business Account ID' (not the App ID)."
+)
+SKIP_REASON = "WHATSAPP_BUSINESS_ACCOUNT_ID is not a WhatsApp Business Account"
 REMINDER_NOTE = (
     "Also confirm in Meta Dashboard > WhatsApp > Configuration that the "
     "callback URL is saved and the `messages` field is subscribed "
@@ -67,6 +74,41 @@ def _redact_secrets(value, token=None):
         if secret:
             text = text.replace(secret, "[REDACTED]")
     return " ".join(text.split())
+
+
+def _dotenv_key_counts(path) -> dict:
+    counts = {}
+    try:
+        with open(path, encoding="utf-8") as handle:
+            lines = handle.readlines()
+    except OSError:
+        return counts
+    for line in lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if stripped.startswith("export "):
+            stripped = stripped[len("export "):].lstrip()
+        match = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)\s*=", stripped)
+        if match:
+            key = match.group(1)
+            counts[key] = counts.get(key, 0) + 1
+    return counts
+
+
+def _warn_dotenv_issues() -> None:
+    path = find_dotenv()
+    if not path:
+        return
+    counts = _dotenv_key_counts(path)
+    for key, count in sorted(counts.items()):
+        if key.startswith("WHATSAPP_") and count > 1:
+            print(f"WARN: {key} appears {count} times in .env; the last one wins")
+    if "WABA_ID" in counts:
+        print(
+            "WARN: WABA_ID is not used by VooVr; "
+            "the variable is WHATSAPP_BUSINESS_ACCOUNT_ID"
+        )
 
 
 def _response_data(response):
@@ -235,6 +277,41 @@ def _graph_get(url, token, params=None):
     return data, response.status_code, None
 
 
+def _check_waba_identity(waba_id, token) -> dict:
+    """Check that WHATSAPP_BUSINESS_ACCOUNT_ID is really a WABA, via metadata."""
+    data, _status, error = _graph_get(
+        f"{GRAPH_BASE}/{waba_id}",
+        token,
+        params={"fields": "id,name", "metadata": 1},
+    )
+    if error is not None or data is None:
+        return {
+            "ok": False,
+            "fail_message": f"Token + WABA access: FAIL - {_graph_error_hint(error)}",
+            "skip_reason": "WABA reachability check failed",
+        }
+
+    metadata = data.get("metadata") if isinstance(data.get("metadata"), dict) else {}
+    obj_type = metadata.get("type")
+    safe_name = _redact_secrets(data.get("name") or "unnamed", token)
+    if obj_type is None or obj_type == EXPECTED_WABA_TYPE:
+        return {"ok": True, "name": safe_name}
+
+    safe_type = _redact_secrets(obj_type, token)
+    message = (
+        "Token + WABA access: FAIL - WHATSAPP_BUSINESS_ACCOUNT_ID points to a "
+        f"{safe_type} ({safe_name}), not a WhatsApp Business Account. "
+        f"{WRONG_WABA_TYPE_GUIDANCE}"
+    )
+    app_id = metadata.get("app_id") or data.get("app_id")
+    if obj_type == "Application" or (
+        app_id is not None and str(app_id) == str(waba_id)
+    ):
+        safe_app_id = _redact_secrets(app_id or waba_id, token)
+        message += f" The same numeric ID ({safe_app_id}) is the Meta App's own ID."
+    return {"ok": False, "fail_message": message, "skip_reason": SKIP_REASON}
+
+
 def _graph_error_hint(info) -> str:
     info = info or {}
     if info.get("network"):
@@ -399,57 +476,67 @@ def _self_test_public_webhook(verify_value: str) -> bool | None:
     return False
 
 
-def run_inbound_checks(token, waba_id, phone_number_id, *, subscribe=False):
+def run_inbound_checks(token, waba_id, phone_number_id, *, subscribe=False, waba_identity=None):
     """Run inbound readiness checks 2-6; returns ``(ready, failed)``."""
     results = {}
-
-    _data, _status, error = _graph_get(
-        f"{GRAPH_BASE}/{waba_id}", token, params={"fields": "id,name"}
+    identity = (
+        waba_identity
+        if waba_identity is not None
+        else _check_waba_identity(waba_id, token)
     )
-    if error is not None or _data is None:
+
+    if not identity["ok"]:
+        skip_reason = identity.get("skip_reason", SKIP_REASON)
         results["waba"] = False
-        print(f"Token + WABA access: FAIL - {_graph_error_hint(error)}")
+        results["phone"] = False
+        results["subscribed"] = False
+        print(identity["fail_message"])
+        print(f"Phone number in WABA: SKIPPED - {skip_reason}")
+        print(f"App subscribed to WABA: SKIPPED - {skip_reason}")
+        if subscribe:
+            results["subscribe_action"] = False
+            print(f"Subscribe app (--subscribe): SKIPPED - {skip_reason}")
     else:
         results["waba"] = True
-        waba_name = _redact_secrets(_data.get("name") or "unnamed", token)
-        print(f"Token + WABA access: OK - WABA reachable (name={waba_name or 'unnamed'})")
+        waba_name = identity.get("name") or "unnamed"
+        print(f"Token + WABA access: OK - WABA reachable (name={waba_name})")
 
-    data, _status, error = _graph_get(
-        f"{GRAPH_BASE}/{waba_id}/phone_numbers",
-        token,
-        params={"fields": PHONE_LIST_FIELDS},
-    )
-    if error is not None or data is None:
-        results["phone"] = False
-        print(f"Phone number in WABA: FAIL - {_graph_error_hint(error)}")
-    else:
-        match = next(
-            (
-                item for item in _data_list(data)
-                if str(item.get("id") or "") == phone_number_id
-            ),
-            None,
+        data, _status, error = _graph_get(
+            f"{GRAPH_BASE}/{waba_id}/phone_numbers",
+            token,
+            params={"fields": PHONE_LIST_FIELDS},
         )
-        if match is None:
+        if error is not None or data is None:
             results["phone"] = False
-            print(
-                "Phone number in WABA: FAIL - wrong ID or number is under a "
-                "different WABA (check WHATSAPP_PHONE_NUMBER_ID for this WABA)"
-            )
+            print(f"Phone number in WABA: FAIL - {_graph_error_hint(error)}")
         else:
-            results["phone"] = True
-            display = _redact_secrets(
-                match.get("display_phone_number") or "not returned", token
+            match = next(
+                (
+                    item for item in _data_list(data)
+                    if str(item.get("id") or "") == phone_number_id
+                ),
+                None,
             )
-            print(
-                "Phone number in WABA: OK - display_phone_number="
-                f"{display} belongs to this WABA"
-            )
+            if match is None:
+                results["phone"] = False
+                print(
+                    "Phone number in WABA: FAIL - wrong ID or number is under a "
+                    "different WABA (check WHATSAPP_PHONE_NUMBER_ID for this WABA)"
+                )
+            else:
+                results["phone"] = True
+                display = _redact_secrets(
+                    match.get("display_phone_number") or "not returned", token
+                )
+                print(
+                    "Phone number in WABA: OK - display_phone_number="
+                    f"{display} belongs to this WABA"
+                )
 
-    results["subscribed"] = _check_subscribed_apps(waba_id, token)
-    if subscribe:
-        results["subscribe_action"] = _subscribe_app(waba_id, token)
         results["subscribed"] = _check_subscribed_apps(waba_id, token)
+        if subscribe:
+            results["subscribe_action"] = _subscribe_app(waba_id, token)
+            results["subscribed"] = _check_subscribed_apps(waba_id, token)
 
     raw_verify = os.environ.get("WHATSAPP_VERIFY_TOKEN", "")
     verify_value = raw_verify.strip()
@@ -489,7 +576,7 @@ def _print_footer(ready: bool) -> None:
     print(f"INBOUND READINESS: {'READY' if ready else 'NOT READY'}")
 
 
-def _run_legacy_checks(token, phone_number_id, waba_id) -> bool:
+def _run_legacy_checks(token, phone_number_id, waba_id, *, waba_identity=None) -> bool:
     """Run the existing phone-number verdict and OTP-template checks."""
     response = _get(
         f"{GRAPH_BASE}/{phone_number_id}",
@@ -501,6 +588,10 @@ def _run_legacy_checks(token, phone_number_id, waba_id) -> bool:
         _report_number(_response_data(response), token)
     else:
         print("Phone number check failed; see Meta API error above.")
+
+    if waba_identity is not None and not waba_identity["ok"]:
+        print(f"OTP template: SKIPPED - {waba_identity.get('skip_reason', SKIP_REASON)}")
+        return False
 
     template_name = os.environ.get("WHATSAPP_OTP_TEMPLATE_NAME", "").strip()
     language = os.environ.get("WHATSAPP_OTP_LANG", "").strip()
@@ -526,6 +617,7 @@ def main(argv=None):
     )
     args, _unknown = parser.parse_known_args(argv)
     load_dotenv()
+    _warn_dotenv_issues()
 
     raw_values = {name: os.environ.get(name, "") for name in PLACEHOLDER_VARS}
     bad = [name for name in PLACEHOLDER_VARS if _looks_bad_value(raw_values[name])]
@@ -547,11 +639,18 @@ def main(argv=None):
     waba_id = raw_values["WHATSAPP_BUSINESS_ACCOUNT_ID"]
     phone_number_id = raw_values["WHATSAPP_PHONE_NUMBER_ID"]
 
-    legacy_ok = _run_legacy_checks(token, phone_number_id, waba_id)
+    waba_identity = _check_waba_identity(waba_id, token)
+    legacy_ok = _run_legacy_checks(
+        token, phone_number_id, waba_id, waba_identity=waba_identity
+    )
 
     print("--- Webhook and inbound readiness ---")
     inbound_ready, inbound_failed = run_inbound_checks(
-        token, waba_id, phone_number_id, subscribe=args.subscribe
+        token,
+        waba_id,
+        phone_number_id,
+        subscribe=args.subscribe,
+        waba_identity=waba_identity,
     )
     _print_footer(inbound_ready)
     if inbound_failed or not legacy_ok:

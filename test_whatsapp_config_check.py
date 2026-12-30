@@ -13,8 +13,9 @@ import whatsapp
 
 
 @pytest.fixture(autouse=True)
-def isolate_environment(monkeypatch):
+def isolate_environment(monkeypatch, tmp_path):
     monkeypatch.setattr(check, "load_dotenv", lambda: None)
+    monkeypatch.setattr(check, "find_dotenv", lambda *a, **kw: str(tmp_path / ".env"))
     for name in (
         "WHATSAPP_ACCESS_TOKEN",
         "WHATSAPP_PHONE_NUMBER_ID",
@@ -960,3 +961,202 @@ def test_no_secrets_appear_in_stdout_or_stderr(monkeypatch, capsys):
     ):
         assert check.main(["--subscribe"]) == 1
     assert_clean()
+
+
+# ── WABA identity (metadata.type) checks ──────────────────────────────────
+
+
+def test_metadata_type_application_fails_and_skips_dependent_checks(monkeypatch, capsys):
+    _set_required_env(
+        monkeypatch,
+        WHATSAPP_OTP_TEMPLATE_NAME="login_code",
+        WHATSAPP_OTP_LANG="en",
+    )
+    waba_resp = _response({
+        "id": "67890",
+        "name": "My Meta App",
+        "metadata": {"type": "Application", "app_id": "67890"},
+    })
+    with mock.patch.object(
+        check.requests, "get", side_effect=_router(waba=waba_resp)
+    ) as get, mock.patch.object(check.requests, "post") as post:
+        assert check.main([]) == 1
+
+    captured = capsys.readouterr()
+    out = captured.out
+    assert (
+        "Token + WABA access: FAIL - WHATSAPP_BUSINESS_ACCOUNT_ID points to a "
+        "Application (My Meta App), not a WhatsApp Business Account. "
+        "In Meta Dashboard > WhatsApp > API Setup copy "
+        "'WhatsApp Business Account ID' (not the App ID)."
+    ) in out
+    assert "The same numeric ID (67890) is the Meta App's own ID." in out
+    assert "Phone number in WABA: SKIPPED" in out
+    assert "App subscribed to WABA: SKIPPED" in out
+    assert "OTP template: SKIPPED" in out
+    assert "token has no access" not in out
+    assert "Meta API error" not in out
+    assert "INBOUND READINESS: NOT READY" in out
+    assert check.REMINDER_NOTE in out
+    assert "test-access-token" not in captured.out + captured.err
+
+    waba_calls = _calls_to(get, _WABA_URL)
+    assert len(waba_calls) == 1
+    assert waba_calls[0].kwargs["params"] == {"fields": "id,name", "metadata": 1}
+    assert waba_calls[0].kwargs["headers"]["Authorization"] == "Bearer test-access-token"
+    assert waba_calls[0].kwargs["timeout"] == 15
+    assert not _calls_to(get, f"{_WABA_URL}/phone_numbers")
+    assert not _calls_to(get, f"{_WABA_URL}/subscribed_apps")
+    assert not _calls_to(get, f"{_WABA_URL}/message_templates")
+    post.assert_not_called()
+
+
+@pytest.mark.parametrize("obj_type", ["Business", "Page"])
+def test_other_non_waba_metadata_types_fail_and_skip(monkeypatch, capsys, obj_type):
+    _set_required_env(
+        monkeypatch,
+        WHATSAPP_OTP_TEMPLATE_NAME="login_code",
+        WHATSAPP_OTP_LANG="en",
+    )
+    waba_resp = _response({
+        "id": "67890",
+        "name": "Other Object",
+        "metadata": {"type": obj_type},
+    })
+    with mock.patch.object(
+        check.requests, "get", side_effect=_router(waba=waba_resp)
+    ) as get, mock.patch.object(check.requests, "post") as post:
+        assert check.main(["--subscribe"]) == 1
+
+    out = capsys.readouterr().out
+    assert f"points to a {obj_type} (Other Object), not a WhatsApp Business Account" in out
+    assert check.WRONG_WABA_TYPE_GUIDANCE in out
+    assert "Meta App's own ID" not in out
+    assert "Phone number in WABA: SKIPPED" in out
+    assert "App subscribed to WABA: SKIPPED" in out
+    assert "OTP template: SKIPPED" in out
+    assert "Subscribe app (--subscribe): SKIPPED" in out
+    assert "INBOUND READINESS: NOT READY" in out
+    assert not _calls_to(get, f"{_WABA_URL}/phone_numbers")
+    assert not _calls_to(get, f"{_WABA_URL}/subscribed_apps")
+    assert not _calls_to(get, f"{_WABA_URL}/message_templates")
+    post.assert_not_called()
+
+
+def test_metadata_type_whatsapp_business_account_unchanged(monkeypatch, capsys):
+    _set_required_env(
+        monkeypatch,
+        WHATSAPP_OTP_TEMPLATE_NAME="login_code",
+        WHATSAPP_OTP_LANG="en",
+    )
+    waba_resp = _response({
+        "id": "67890",
+        "name": "Test WABA",
+        "metadata": {"type": "WhatsAppBusinessAccount"},
+    })
+    template_resp = _response({
+        "data": [{
+            "name": "login_code",
+            "status": "APPROVED",
+            "language": "en",
+            "category": "AUTHENTICATION",
+        }],
+    })
+    with mock.patch.object(
+        check.requests,
+        "get",
+        side_effect=_router(waba=waba_resp, template=template_resp),
+    ) as get, mock.patch.object(check.requests, "post") as post:
+        assert check.main([]) == 0
+
+    out = capsys.readouterr().out
+    assert "Token + WABA access: OK - WABA reachable (name=Test WABA)" in out
+    assert "Phone number in WABA: OK" in out
+    assert "App subscribed to WABA: OK" in out
+    assert "OTP template: FOUND" in out
+    for label in ("Phone number in WABA", "App subscribed to WABA", "OTP template"):
+        assert f"{label}: SKIPPED" not in out
+    assert "Token + WABA access: FAIL" not in out
+    assert "INBOUND READINESS: READY" in out
+    waba_calls = _calls_to(get, _WABA_URL)
+    assert len(waba_calls) == 1
+    assert waba_calls[0].kwargs["params"] == {"fields": "id,name", "metadata": 1}
+    assert len(_calls_to(get, f"{_WABA_URL}/phone_numbers")) == 1
+    assert len(_calls_to(get, f"{_WABA_URL}/subscribed_apps")) == 1
+    assert len(_calls_to(get, f"{_WABA_URL}/message_templates")) == 1
+    post.assert_not_called()
+
+
+def test_duplicate_keys_warn_without_printing_values(monkeypatch, capsys, tmp_path):
+    env_path = tmp_path / ".env"
+    token = "super-secret-access-token"
+    account_id = "1234567890123456"
+    env_path.write_text(
+        "\n".join([
+            f"WHATSAPP_ACCESS_TOKEN={token}",
+            f"WHATSAPP_BUSINESS_ACCOUNT_ID={account_id}",
+            f"WHATSAPP_BUSINESS_ACCOUNT_ID={account_id}",
+            "WHATSAPP_ACCESS_TOKEN=other-secret-value",
+            "WHATSAPP_ACCESS_TOKEN=last-secret-value",
+            "WEBHOOK_PUBLIC_URL=https://example.test",
+            "# WHATSAPP_APP_SECRET=commented-out-secret",
+        ]),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(check, "find_dotenv", lambda *a, **kw: str(env_path))
+    _set_required_env(monkeypatch)
+    with mock.patch.object(check.requests, "get", side_effect=_router()):
+        assert check.main([]) == 0
+
+    captured = capsys.readouterr()
+    combined = captured.out + captured.err
+    assert "WARN: WHATSAPP_BUSINESS_ACCOUNT_ID appears 2 times in .env; the last one wins" in combined
+    assert "WARN: WHATSAPP_ACCESS_TOKEN appears 3 times in .env; the last one wins" in combined
+    assert "WARN: WHATSAPP_APP_SECRET" not in combined
+    for value in (token, account_id, "other-secret-value", "last-secret-value", "commented-out-secret", "https://example.test"):
+        assert value not in combined
+
+
+def test_waba_id_key_warns(monkeypatch, capsys, tmp_path):
+    env_path = tmp_path / ".env"
+    env_path.write_text("WABA_ID=3112154819116742\n", encoding="utf-8")
+    monkeypatch.setattr(check, "find_dotenv", lambda *a, **kw: str(env_path))
+    _set_required_env(monkeypatch)
+    with mock.patch.object(check.requests, "get", side_effect=_router()):
+        assert check.main([]) == 0
+
+    out = capsys.readouterr().out
+    assert (
+        "WARN: WABA_ID is not used by VooVr; "
+        "the variable is WHATSAPP_BUSINESS_ACCOUNT_ID"
+    ) in out
+    assert "3112154819116742" not in out
+
+
+def test_no_secrets_in_output_for_wrong_waba_type(monkeypatch, capsys):
+    token = "EAAG-secret-token-ABCDEF123456"
+    app_secret = "appsecret-998877aabbcc"
+    verify = "verifysecret-1122334455"
+    _set_required_env(
+        monkeypatch,
+        WHATSAPP_ACCESS_TOKEN=token,
+        WHATSAPP_APP_SECRET=app_secret,
+        WHATSAPP_VERIFY_TOKEN=verify,
+    )
+    waba_resp = _response({
+        "id": "67890",
+        "name": f"App {token} {app_secret} {verify}",
+        "metadata": {"type": "Application", "app_id": f"{token}{verify}"},
+    })
+    with mock.patch.object(
+        check.requests, "get", side_effect=_router(waba=waba_resp)
+    ), mock.patch.object(check.requests, "post") as post:
+        assert check.main(["--subscribe"]) == 1
+
+    captured = capsys.readouterr()
+    combined = captured.out + captured.err
+    for secret in (token, app_secret, verify):
+        assert secret not in combined
+    assert "Token + WABA access: FAIL" in combined
+    assert "Subscribe app (--subscribe): SKIPPED" in combined
+    post.assert_not_called()
