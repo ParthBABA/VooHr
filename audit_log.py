@@ -59,6 +59,10 @@ ACTION_MEETING_CREATE = "meeting.create"
 ACTION_MEETING_UPDATE = "meeting.update"
 ACTION_MEETING_DELETE = "meeting.delete"
 
+# WhatsApp dictation context + session creation (IDs/booleans only, no PII)
+ACTION_WHATSAPP_EMPLOYEE_CONTEXT_SET = "whatsapp.employee_context_set"
+ACTION_WHATSAPP_SESSION_CREATED = "whatsapp.session_created"
+
 # Gmail Integration actions
 ACTION_GMAIL_CONNECT = "gmail.connect"
 ACTION_GMAIL_DISCONNECT = "gmail.disconnect"

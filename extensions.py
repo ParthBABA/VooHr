@@ -313,6 +313,11 @@ def _init_indexes(db):
         background=True,
     )
 
+    # ── whatsapp_contexts (sticky /employee context) ──────────────────
+    # One context per user, cleaned up by MongoDB TTL on expires_at
+    db.whatsapp_contexts.create_index("user_id", unique=True, background=True)
+    db.whatsapp_contexts.create_index("expires_at", expireAfterSeconds=0, background=True)
+
 
 # ── Atomic employee ID generation ────────────────────────────────────
 

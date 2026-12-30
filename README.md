@@ -139,6 +139,21 @@ legacy WhatsApp reminders remain off unless `WHATSAPP_REMINDERS_ENABLED=true`
 is explicitly set. WhatsApp is still used for the phone-verification OTP and
 limited unlinked-number, failure, unsupported-file, and help replies.
 
+To dictate against a specific employee, send `/employee <name>` first — this
+sets a sticky, org- and scope-filtered context for that sender (no WhatsApp
+reply is sent). Follow it with a voice note, audio document, `.txt` document,
+forwarded text, `/note <text>`, or plain text; each session is saved with that
+`employee_id` and `status="transcribed"` (AI analysis is not auto-run). You can
+also combine it in one message with `/employee <name>: <text>` or
+`/employee <name>` followed by a newline and text. Use `/done`, `/employee off`,
+or `/employee none` to clear the context; unknown `/commands` while a context is
+active are ignored. Names are matched case-/accent-/punctuation-insensitively
+against active, in-scope employees; ambiguous or unmatched names create no
+session and leave the session unassigned with `needs_employee` set in the
+in-app notification so it can be assigned from the UI. Employee names are never
+stored in the context document, notifications, audit entries or logs — only
+`employee_id`.
+
 Sender numbers are mapped through a blind index of the field-encrypted user
 phone number, verified in advance
 via a one-time code sent over WhatsApp itself (Settings → Notifications →
@@ -161,6 +176,8 @@ Requires these env vars (see `.env.example`):
 - `WHATSAPP_VERIFY_TOKEN` — your own random string; echoed in the Meta
   webhook handshake.
 - `WHATSAPP_APP_SECRET` — Meta app secret; verifies inbound signatures.
+- `WHATSAPP_EMPLOYEE_CONTEXT_MINUTES` — optional sticky `/employee` context TTL
+  in minutes (default `30`, clamped to `5`–`240`).
 - `WEBHOOK_PUBLIC_URL` — optional public origin of the deployed server (for
   example `https://my-domain.com`); only read by
   `scripts/check_whatsapp_config.py` to self-test the live webhook handshake.

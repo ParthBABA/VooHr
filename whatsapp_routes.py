@@ -41,11 +41,17 @@ The GET endpoint handles Meta's subscription‑verification handshake, comparing
 import hmac
 import logging
 import os
+import re
 import threading
 from datetime import datetime, timezone
 
 from flask import Blueprint, Response, jsonify, request
 
+from audit_log import (
+    ACTION_WHATSAPP_EMPLOYEE_CONTEXT_SET,
+    ACTION_WHATSAPP_SESSION_CREATED,
+    log_audit_event,
+)
 from extensions import check_rate_limit, get_db, record_rate_limit_event
 from providers import get_stt_provider
 from sessions import MAX_RAW_TEXT_BYTES, _insert_session_doc
@@ -56,6 +62,12 @@ from whatsapp import (
     normalize_phone,
     send_message,
     verify_webhook_signature,
+)
+from whatsapp_employee_context import (
+    clear_context,
+    get_active_employee,
+    resolve_employee,
+    set_context,
 )
 
 whatsapp_bp = Blueprint("whatsapp", __name__)
@@ -72,14 +84,95 @@ _WHATSAPP_HELP_MAX = 1
 _WHATSAPP_HELP_WINDOW = 21600   # 6 hours
 
 _HELP_TEXT = (
-    "Hi! Employee ka voice note ya message forward kijiye, "
-    "ya '/note <text>' likh ke bhejiye. Isse VooVr me save hoga.\n\n"
-    "Script bhej rahe hain? Har line ke shuru me bolne wale ka naam likhiye "
-    "(jaise 'HR: ...' aur 'Sakshi: ...'), ya WhatsApp me 'Export chat > Without media' "
-    "wali .txt file bhej dijiye."
+    "Hi! Employee set karne ke liye '/employee <name>' bhejiye "
+    "(ya '/employee <name>: <note>'), aur khatam karne ke liye '/done'. "
+    "Voice note, message ya .txt forward kijiye, ya '/note <text>' likh ke bhejiye — "
+    "Isse VooVr me save hoga."
 )
 
 _VERIFY_TOKEN_ENV = "WHATSAPP_VERIFY_TOKEN"
+
+_EMPLOYEE_CMD_RE = re.compile(r"^/employee(?=\s|$)", re.IGNORECASE)
+_DONE_CMD_RE = re.compile(r"^/done(?=\s|$)", re.IGNORECASE)
+_EMPLOYEE_NAME_MAX = 80
+_TEXT_PREFIXES = ("/note", "/dictate", "note:", "dictate:")
+
+
+def parse_employee_command(raw: str) -> dict | None:
+    """Parse ``/employee`` and ``/done`` commands (case-insensitive word).
+
+    Returns ``None`` for other messages, else a dict with ``action`` in
+    ``{"clear", "employee", "unresolved"}`` and (for employee/unresolved) a
+    ``note`` string. The name is everything before the first ``:`` or line
+    break; an empty or >80-character name is treated as unresolved.
+    """
+    text = (raw or "").strip()
+    if not text:
+        return None
+    if _DONE_CMD_RE.match(text):
+        return {"action": "clear"}
+    if not _EMPLOYEE_CMD_RE.match(text):
+        return None
+
+    rest = text[len("/employee"):].lstrip(" \t")
+    sep_index = len(rest)
+    for ch in (":", "\n", "\r"):
+        idx = rest.find(ch)
+        if idx != -1 and idx < sep_index:
+            sep_index = idx
+    sep = rest[sep_index] if sep_index < len(rest) else ""
+    name = rest[:sep_index].strip()
+    if sep == ":":
+        note = rest[sep_index + 1:].strip()
+    else:
+        note = rest[sep_index:].strip()
+
+    if not sep and name.casefold() in ("off", "none"):
+        return {"action": "clear"}
+    if not name or len(name) > _EMPLOYEE_NAME_MAX:
+        return {"action": "unresolved", "note": note, "lookup": "not_found"}
+    return {"action": "employee", "name": name, "note": note}
+
+
+def _handle_employee_command(db, user, cmd, msg_ts):
+    """Apply a context command synchronously; return ``(text, employee_id, extra)``
+    when there is a note to save, else ``None``. Never logs names."""
+    if cmd["action"] == "clear":
+        clear_context(db, user)
+        return None
+
+    if cmd["action"] == "unresolved":
+        lookup = cmd.get("lookup", "not_found")
+        logger.info("whatsapp_context=unresolved resolved=False status=%s", lookup)
+        note = cmd.get("note") or ""
+        if not note:
+            return None
+        return note, None, {"needs_employee": True, "employee_lookup": lookup}
+
+    status, emp = resolve_employee(db, user, cmd["name"])
+    if status != "resolved":
+        logger.info("whatsapp_context=unresolved resolved=False status=%s", status)
+        note = cmd.get("note") or ""
+        if not note:
+            return None
+        return note, None, {"needs_employee": True, "employee_lookup": status}
+
+    ttl = set_context(db, user, emp["_id"], msg_ts)
+    log_audit_event(
+        db,
+        user.get("org_id"),
+        user.get("_id"),
+        None,
+        ACTION_WHATSAPP_EMPLOYEE_CONTEXT_SET,
+        "employee",
+        emp["_id"],
+        None,
+        {"ttl_minutes": ttl},
+    )
+    note = cmd.get("note") or ""
+    if not note:
+        return None
+    return note, emp["_id"], None
 
 # ── Document-attachment handling ────────────────────────────────────────────
 # WhatsApp sends a file attachment as a ``document``-type message. Only plain
@@ -203,6 +296,8 @@ def _handle_inbound_message(db, msg) -> None:
     accepted = False
     thread_target = None
     thread_args = None
+    msg_ts = int(msg.get("timestamp") or 0)
+    active_employee_id = get_active_employee(db, user, msg_ts)
 
     if mtype == "audio":
         media_id = ((msg.get("audio") or {}).get("id") or "").strip()
@@ -211,7 +306,7 @@ def _handle_inbound_message(db, msg) -> None:
             accepted = True
             stt = get_stt_provider()
             thread_target = _process_voice_note
-            thread_args = (db, user, phone, media_id, mime_type, stt)
+            thread_args = (db, user, phone, media_id, mime_type, stt, active_employee_id)
     elif mtype == "document":
         document = msg.get("document") or {}
         media_id = (document.get("id") or "").strip()
@@ -221,12 +316,12 @@ def _handle_inbound_message(db, msg) -> None:
             if _is_text_document(mime_type, filename):
                 accepted = True
                 thread_target = _process_document_text
-                thread_args = (db, user, phone, media_id)
+                thread_args = (db, user, phone, media_id, active_employee_id)
             elif _is_audio_document(mime_type):
                 accepted = True
                 stt = get_stt_provider()
                 thread_target = _process_document_audio
-                thread_args = (db, user, phone, media_id, mime_type, stt)
+                thread_args = (db, user, phone, media_id, mime_type, stt, active_employee_id)
             else:
                 # unsupported document type – polite decline, no session
                 send_message(
@@ -238,31 +333,43 @@ def _handle_inbound_message(db, msg) -> None:
     elif mtype == "text":
         raw = ((msg.get("text") or {}).get("body") or "").strip()
         if raw:
-            ctx = msg.get("context") or {}
-            forwarded = bool(ctx.get("forwarded") or ctx.get("frequently_forwarded"))
-            lowered = raw.lower()
-            prefixes = ("/note", "/dictate", "note:", "dictate:")
-            prefixed = any(lowered.startswith(p) for p in prefixes)
-            if forwarded or prefixed:
-                accepted = True
-                # strip prefix if present
-                text_to_save = raw
-                if prefixed:
-                    for p in prefixes:
-                        if lowered.startswith(p):
-                            text_to_save = raw[len(p):].lstrip()
-                            break
-                thread_target = _process_text
-                thread_args = (db, user, phone, text_to_save)
+            cmd = parse_employee_command(raw)
+            if cmd is not None:
+                result = _handle_employee_command(db, user, cmd, msg_ts)
+                if result is None:
+                    accepted = True
+                else:
+                    note, employee_id, extra = result
+                    accepted = True
+                    thread_target = _process_text
+                    thread_args = (db, user, phone, note, employee_id, extra)
             else:
-                # ignored plain text – send help reply rate‑limited
-                help_key = f"whatsapp_help:{phone_hash}"
-                h_allowed, _ = check_rate_limit(db, help_key, _WHATSAPP_HELP_MAX, _WHATSAPP_HELP_WINDOW)
-                if h_allowed:
-                    send_message(phone, _HELP_TEXT)
-                    record_rate_limit_event(db, help_key, ttl_seconds=_WHATSAPP_HELP_WINDOW)
-                # do NOT count towards inbound rate limit
-                return
+                ctx = msg.get("context") or {}
+                forwarded = bool(ctx.get("forwarded") or ctx.get("frequently_forwarded"))
+                lowered = raw.lower()
+                prefixed = any(lowered.startswith(p) for p in _TEXT_PREFIXES)
+                if active_employee_id and lowered.startswith("/") and not prefixed:
+                    return
+                if forwarded or prefixed or active_employee_id:
+                    accepted = True
+                    # strip prefix if present
+                    text_to_save = raw
+                    if prefixed:
+                        for p in _TEXT_PREFIXES:
+                            if lowered.startswith(p):
+                                text_to_save = raw[len(p):].lstrip()
+                                break
+                    thread_target = _process_text
+                    thread_args = (db, user, phone, text_to_save, active_employee_id)
+                else:
+                    # ignored plain text – send help reply rate‑limited
+                    help_key = f"whatsapp_help:{phone_hash}"
+                    h_allowed, _ = check_rate_limit(db, help_key, _WHATSAPP_HELP_MAX, _WHATSAPP_HELP_WINDOW)
+                    if h_allowed:
+                        send_message(phone, _HELP_TEXT)
+                        record_rate_limit_event(db, help_key, ttl_seconds=_WHATSAPP_HELP_WINDOW)
+                    # do NOT count towards inbound rate limit
+                    return
     else:
         # unknown type – ignore silently
         return
@@ -278,7 +385,7 @@ def _handle_inbound_message(db, msg) -> None:
             ).start()
 
 
-def _process_voice_note(db, user, phone, media_id, mime_type, stt) -> None:
+def _process_voice_note(db, user, phone, media_id, mime_type, stt, employee_id=None, extra=None) -> None:
     """Background: download the voice note, transcribe it, and persist it as a
     dictation session."""
     try:
@@ -293,7 +400,7 @@ def _process_voice_note(db, user, phone, media_id, mime_type, stt) -> None:
         session = _insert_session_doc(
             db,
             user.get("org_id"),
-            None,
+            employee_id,
             raw_text=raw_text,
             edited_text=raw_text,
             source="whatsapp_dictation",
@@ -301,6 +408,7 @@ def _process_voice_note(db, user, phone, media_id, mime_type, stt) -> None:
             recording_device="whatsapp",
             recording_type=mime_type or "audio",
             language="en",
+            extra=extra,
         )
         _finish_intake(db, user, session)
     except Exception:
@@ -308,7 +416,7 @@ def _process_voice_note(db, user, phone, media_id, mime_type, stt) -> None:
         send_message(phone, "Something went wrong while transcribing that note. Please try again.")
 
 
-def _process_text(db, user, phone, text) -> None:
+def _process_text(db, user, phone, text, employee_id=None, extra=None) -> None:
     """Background: persist an inbound text message directly as a dictation
     session transcript (no STT needed)."""
     try:
@@ -318,7 +426,7 @@ def _process_text(db, user, phone, text) -> None:
         session = _insert_session_doc(
             db,
             user.get("org_id"),
-            None,
+            employee_id,
             raw_text=text,
             edited_text=text,
             source="whatsapp_dictation",
@@ -326,6 +434,7 @@ def _process_text(db, user, phone, text) -> None:
             recording_device="whatsapp_text",
             recording_type="text",
             language="en",
+            extra=extra,
         )
         _finish_intake(db, user, session)
     except Exception:
@@ -333,7 +442,7 @@ def _process_text(db, user, phone, text) -> None:
         send_message(phone, "Something went wrong while saving that message. Please try again.")
 
 
-def _process_document_text(db, user, phone, media_id) -> None:
+def _process_document_text(db, user, phone, media_id, employee_id=None, extra=None) -> None:
     """Background: download a plain-text file attachment, decode it, and
     persist the text directly as a dictation session (no STT needed)."""
     try:
@@ -351,7 +460,7 @@ def _process_document_text(db, user, phone, media_id) -> None:
         session = _insert_session_doc(
             db,
             user.get("org_id"),
-            None,
+            employee_id,
             raw_text=text,
             edited_text=text,
             source="whatsapp_dictation",
@@ -359,6 +468,7 @@ def _process_document_text(db, user, phone, media_id) -> None:
             recording_device="whatsapp_document",
             recording_type="text",
             language="en",
+            extra=extra,
         )
         _finish_intake(db, user, session)
     except Exception:
@@ -366,7 +476,7 @@ def _process_document_text(db, user, phone, media_id) -> None:
         send_message(phone, "Something went wrong while saving that document. Please try again.")
 
 
-def _process_document_audio(db, user, phone, media_id, mime_type, stt) -> None:
+def _process_document_audio(db, user, phone, media_id, mime_type, stt, employee_id=None, extra=None) -> None:
     """Background: download an audio file sent as a document attachment and
     transcribe it through the same STT path as voice notes."""
     try:
@@ -381,7 +491,7 @@ def _process_document_audio(db, user, phone, media_id, mime_type, stt) -> None:
         session = _insert_session_doc(
             db,
             user.get("org_id"),
-            None,
+            employee_id,
             raw_text=raw_text,
             edited_text=raw_text,
             source="whatsapp_dictation",
@@ -389,6 +499,7 @@ def _process_document_audio(db, user, phone, media_id, mime_type, stt) -> None:
             recording_device="whatsapp_document",
             recording_type=mime_type or "audio",
             language="en",
+            extra=extra,
         )
         _finish_intake(db, user, session)
     except Exception:
@@ -397,7 +508,25 @@ def _process_document_audio(db, user, phone, media_id, mime_type, stt) -> None:
 
 
 def _finish_intake(db, user, session) -> None:
-    """Create the session_ready in-app notification (the only success signal)."""
+    """Create the session_ready in-app notification (the only success signal)
+    and record a PII-free audit entry."""
+    employee_id = session.get("employee_id")
+    log_audit_event(
+        db,
+        user.get("org_id"),
+        user.get("_id"),
+        None,
+        ACTION_WHATSAPP_SESSION_CREATED,
+        "session",
+        session.get("_id"),
+        None,
+        {"employee_id": str(employee_id) if employee_id else None, "assigned": bool(employee_id)},
+    )
+    logger.info(
+        "whatsapp_session=created session_set=True employee_set=%s needs_employee=%s",
+        bool(employee_id),
+        bool(session.get("needs_employee")),
+    )
     _notify_session_ready(db, user, session)
 
 
@@ -429,7 +558,8 @@ def _notify_session_ready(db, user, session) -> None:
                 "headline": "WhatsApp dictation ready",
                 "summary": f"Your WhatsApp dictation is ready: {preview or 'new session'}.",
                 "confidence": 0,
-                "employee_id": None,
+                "employee_id": session.get("employee_id"),
+                "needs_employee": bool(session.get("needs_employee")),
                 "source_session_id": session_id,
                 "meeting_id": None,
                 "detail_key": f"whatsapp:{session_id}",

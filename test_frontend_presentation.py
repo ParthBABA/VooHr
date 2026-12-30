@@ -103,6 +103,14 @@ class PresentationTests(unittest.TestCase):
             "IP address (used for approximate location in your security settings and sign-in alerts)",
             privacy,
         )
+        self.assertIn(
+            "Employee notes sent through WhatsApp are saved as records for the sending user's organisation in VooVr",
+            privacy,
+        )
+        self.assertIn(
+            "the same role-based access and manager team scope apply as for other employee records",
+            privacy,
+        )
         self.assertIn("pip install -r requirements.txt && python -m geoip_db", readme)
         self.assertIn("pip install -r requirements.txt && python -m geoip_db", render_config)
 

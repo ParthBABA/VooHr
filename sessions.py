@@ -339,14 +339,16 @@ def _insert_session_doc(
     recording_type="webm",
     language="en",
     audio=None,
+    extra: dict | None = None,
 ) -> dict:
     """Build and insert a session document — the shared core both the browser
     save flow (``POST /api/sessions``) and the WhatsApp intake channel use.
 
     ``employee_id`` may be ``None`` for sessions created from an inbound
     WhatsApp message: the sender is a linked user (an HR person), not an
-    employee, so the session starts unattributed. Returns the inserted doc
-    (with ``_id`` populated).
+    employee, so the session starts unattributed. ``extra`` lets the caller
+    add fields (e.g. WhatsApp employee-resolution flags) without changing the
+    browser flow. Returns the inserted doc (with ``_id`` populated).
     """
     now = datetime.now(timezone.utc)
     doc = {
@@ -371,6 +373,8 @@ def _insert_session_doc(
         "created_at": now,
         "updated_at": now,
     }
+    if extra:
+        doc.update(extra)
     result = db.sessions.insert_one(doc)
     doc["_id"] = result.inserted_id
     return doc

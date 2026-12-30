@@ -1100,6 +1100,32 @@ def _require_admin():
 _NEVER_MATCH = {"_id": None}  # matches no employee documents
 
 
+def employee_scope_filter_for_user(db, org_id: str, user_doc):
+    """Return an extra MongoDB filter dict for an already-loaded user document.
+
+    Does not read Flask ``session``, so webhook/background callers can apply
+    the exact same fail-closed scoping rules as browser requests.
+    """
+    if not user_doc or str(user_doc.get("org_id")) != str(org_id):
+        return _NEVER_MATCH
+
+    role = user_doc.get("role")
+    if role == "admin":
+        return {}
+    if role == "manager":
+        linked = user_doc.get("linked_employee_id")
+        if isinstance(linked, ObjectId):
+            return {"reports_to": linked}
+        if linked:
+            try:
+                return {"reports_to": ObjectId(linked)}
+            except (InvalidId, TypeError):
+                return _NEVER_MATCH
+        return _NEVER_MATCH
+    # Unknown role — never fail open to org-wide data.
+    return _NEVER_MATCH
+
+
 def _employee_scope_filter(db, org_id: str):
     """Return an extra MongoDB filter dict to AND into employee queries.
 
@@ -1117,24 +1143,7 @@ def _employee_scope_filter(db, org_id: str):
         {"_id": uid},
         {"role": 1, "org_id": 1, "linked_employee_id": 1},
     )
-    if not user or str(user.get("org_id")) != org_id:
-        return _NEVER_MATCH
-
-    role = user.get("role")
-    if role == "admin":
-        return {}
-    if role == "manager":
-        linked = user.get("linked_employee_id")
-        if isinstance(linked, ObjectId):
-            return {"reports_to": linked}
-        if linked:
-            try:
-                return {"reports_to": ObjectId(linked)}
-            except (InvalidId, TypeError):
-                return _NEVER_MATCH
-        return _NEVER_MATCH
-    # Unknown role — never fail open to org-wide data.
-    return _NEVER_MATCH
+    return employee_scope_filter_for_user(db, org_id, user)
 
 
 def _employee_accessible(db, org_id: str, emp) -> bool:
