@@ -17,6 +17,7 @@
 </script>
 <link href="https://fonts.googleapis.com/css2?family=Space+Mono:ital,wght@0,400;0,700;1,400;1,700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="whatsapp-badge.css">
 <style>
   .gsap-hidden { opacity: 0 !important; }
 
@@ -341,6 +342,21 @@ function analysisPreviewChips(s) {
   var fLabel = follow >= 70 ? 'High priority' : (follow >= 40 ? 'Medium priority' : 'Low');
   chips.push('<span class="preview-chip ' + fCls + '">Follow-up: ' + fLabel + '</span>');
   return chips.join('');
+}
+
+function sourcePill(s) {
+  if (!s || s.source !== 'whatsapp_dictation') return '';
+  return '<span class="wa-source-pill" title="Created from WhatsApp">' +
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<path d="M20 11.5a8.5 8.5 0 0 1-8.5 8.5c-1.5 0-2.9-.4-4.1-1.1L4 20l1.2-3.2A8.5 8.5 0 1 1 20 11.5Z"/>' +
+    '<path d="M8.4 9.3c.5-.9 1.4-1 2.1-.9h.3l.9 1.5-.9.9c.3.8 1 1.6 1.8 1.9l.9-.9 1.5.9v.3c0 .6-.3 1.5-1.4 2-2 .9-5.1-1.2-6.2-3.4-1.1-2.2-1.2-3.4-.3-4.5Z"/>' +
+    '</svg>WhatsApp</span>';
+}
+
+function unassignedLabel(s) {
+  if (!s) return '';
+  if (s.needs_employee || (!s.employee_id && s.employee_id !== 0)) return '<span class="unassigned-label">Unassigned</span>';
+  return '';
 }
 
 /* ── Department list (derived from employees) ── */
@@ -679,9 +695,11 @@ function renderSessionList(sessions) {
     row.innerHTML =
       '<div class="session-row-left">' +
         '<span class="' + statusCls + '" style="flex-shrink:0;">' + escHtml(statusLbl) + '</span>' +
+        sourcePill(s) +
+        unassignedLabel(s) +
         '<div class="session-row-info">' +
           '<div class="' + rowTitleClass + '">' + escHtml(rowTitle) +
-            (hasTitle ? '' : '<span class="session-row-unanalyzed-hint">· Not analyzed yet</span>') +
+            (hasTitle ? '' : '<span class="session-row-unanalyzed-hint">Not analyzed yet</span>') +
           '</div>' +
           '<div class="session-row-date">' + formatDate(s.created_at) + (wordCount ? ' · ' + wordCount + ' words' : '') + '</div>' +
         '</div>' +

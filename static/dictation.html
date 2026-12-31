@@ -18,6 +18,7 @@
 </script>
 <link href="https://fonts.googleapis.com/css2?family=Space+Mono:ital,wght@0,400;0,700;1,400;1,700&family=Roboto+Condensed:wght@400;500;600;700&display=swap" rel="stylesheet"/>
 <link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="whatsapp-badge.css">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.5/gsap.min.js" defer></script>
 <script src="/csrf.js" defer></script>
 <script src="transcript-parser.js"></script>
@@ -125,6 +126,8 @@ withTimeout(fetch('/api/me').then(function(res){
 });
 
 var employeeId = new URLSearchParams(window.location.search).get('employee_id');
+var sessionSource = (new URLSearchParams(window.location.search).get('source') || '').toLowerCase();
+var sessionUnassigned = (new URLSearchParams(window.location.search).get('unassigned') === '1' || new URLSearchParams(window.location.search).get('needs_employee') === '1');
 var employeeName = '';
 var hrName = '';
 var turns = [];               // finished turns: { type: 'hr' | 'employee', text: string }
@@ -192,8 +195,21 @@ function configureEmployeeControls() {
   });
 }
 
+function renderSessionSourceBadges() {
+  var pill = document.getElementById('sessionSourcePill');
+  var un = document.getElementById('sessionUnassignedLabel');
+  if (pill) {
+    pill.innerHTML = (sessionSource === 'whatsapp_dictation')
+      ? '<span class="wa-source-pill" title="Created from WhatsApp"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11.5a8.5 8.5 0 0 1-8.5 8.5c-1.5 0-2.9-.4-4.1-1.1L4 20l1.2-3.2A8.5 8.5 0 1 1 20 11.5Z"/><path d="M8.4 9.3c.5-.9 1.4-1 2.1-.9h.3l.9 1.5-.9.9c.3.8 1 1.6 1.8 1.9l.9-.9 1.5.9v.3c0 .6-.3 1.5-1.4 2-2 .9-5.1-1.2-6.2-3.4-1.1-2.2-1.2-3.4-.3-4.5Z"/></svg>WhatsApp</span>'
+      : '';
+  }
+  if (un) un.style.display = (sessionUnassigned || !employeeId) ? 'inline-flex' : 'none';
+}
+
 function loadEmployee() {
+  renderSessionSourceBadges();
   if (!employeeId) {
+    setEmployeeResolved(false);
     document.getElementById('sessionEmployeeName').textContent = 'No employee selected';
     document.getElementById('sessionBreadcrumb').textContent = 'Select an employee from the list';
     updateSpeakerLabels();
@@ -202,12 +218,15 @@ function loadEmployee() {
   fetch('/api/employees/' + employeeId)
     .then(function(r) { return r.ok ? r.json() : null; })
     .then(function(emp) {
-      if (!emp) return;
+      if (!emp) { setEmployeeResolved(false); renderSessionSourceBadges(); return; }
+      setEmployeeResolved(true);
       document.getElementById('sessionEmployeeName').textContent = emp.name;
-      document.getElementById('sessionBreadcrumb').textContent = emp.employee_id + ' — ' + (emp.department || '');
+      document.getElementById('sessionBreadcrumb').textContent = emp.employee_id + ' - ' + (emp.department || '');
       employeeName = emp.name || '';
       updateSpeakerLabels();
-    });
+      renderSessionSourceBadges();
+    })
+    .catch(function(){ setEmployeeResolved(false); renderSessionSourceBadges(); });
 }
 
 function formatTime(sec) {
@@ -1707,7 +1726,11 @@ function warnBeforeUnload(e) {
     <div class="top-bar">
       <div class="top-bar-left">
         <div>
-          <div class="page-title" id="sessionEmployeeName">New Session</div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <div class="page-title" id="sessionEmployeeName">New Session</div>
+            <span id="sessionSourcePill"></span>
+            <span id="sessionUnassignedLabel" class="unassigned-label" style="display:none;">Unassigned</span>
+          </div>
           <div class="breadcrumb">
             <a href="dashboard.html" style="color:var(--ivory-faint);text-decoration:none;">Dashboard</a>
             <span style="color:var(--ivory-faint);margin:0 4px;">/</span>

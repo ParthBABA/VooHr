@@ -501,14 +501,28 @@ function maybeSyncTimezone(meData) {
               <p class="st-help">Verify a phone number to dictate sessions by messaging the VooVr WhatsApp number. A one-time code is sent to the number over WhatsApp itself.</p>
 
               <div class="st-int__actions">
-                <div class="st-form-row">
+                <div id="waConnectedView" class="wa-connected-view" style="display:none;">
+                  <div class="wa-connected-row">
+                    <div class="wa-connected-meta">
+                      <span class="wa-connected-kicker">Connected number</span>
+                      <span class="wa-connected-number" id="waConnectedNumber"></span>
+                    </div>
+                    <div class="wa-connected-actions">
+                      <button class="btn btn-secondary" id="waChangeBtn" type="button">Change number</button>
+                      <button class="btn btn-danger-ghost" id="waDisconnectBtn" type="button">Disconnect</button>
+                    </div>
+                  </div>
+                </div>
+                <div id="waLinkView">
+                  <div class="st-form-row">
                   <input type="tel" class="form-input" id="waPhoneInput" placeholder="79835 82371" autocomplete="tel-national" data-default-country="IN">
                   <button class="btn btn-primary" id="waSendCodeBtn" type="button">Send code</button>
-                </div>
-                <div class="field-error" id="waPhoneError"></div>
-                <div class="st-form-row" id="waOtpRow" style="display:none;">
-                  <input type="text" class="form-input" id="waOtpInput" placeholder="6-digit code" inputmode="numeric" maxlength="6" autocomplete="one-time-code">
-                  <button class="btn btn-primary" id="waVerifyBtn" type="button">Verify</button>
+                  </div>
+                  <div class="field-error" id="waPhoneError"></div>
+                  <div class="st-form-row" id="waOtpRow" style="display:none;">
+                    <input type="text" class="form-input" id="waOtpInput" placeholder="6-digit code" inputmode="numeric" maxlength="6" autocomplete="one-time-code">
+                    <button class="btn btn-primary" id="waVerifyBtn" type="button">Verify</button>
+                  </div>
                 </div>
                 <span class="st-note" id="waPhoneMsg"></span>
                 <span class="st-hint" id="waPhoneStatus" hidden></span>
@@ -1273,12 +1287,24 @@ function clearFieldError(input){
     sendBtn.disabled = !valid;
   }
 
+  function maskSaved(phoneDigits) {
+    var pretty = formatSaved(phoneDigits);
+    var digits = String(phoneDigits || '').replace(/\D/g, '');
+    if (digits.length <= 4) return pretty || '****';
+    var tail = digits.slice(-4);
+    var m = (window.PhoneInput && window.PhoneInput._detectFromFullNumber) ? window.PhoneInput._detectFromFullNumber(phoneDigits) : null;
+    if (m && m.country && m.country.dial) return '+' + m.country.dial + ' \u2022\u2022\u2022\u2022 ' + tail;
+    return '\u2022\u2022\u2022\u2022 ' + tail;
+  }
+
   function showStatus(phone){
-    if (statusEl && phone) {
-      statusEl.textContent = 'Verified number: ' + formatSaved(phone);
-    } else if (statusEl) {
-      statusEl.textContent = 'No WhatsApp number linked yet.';
-    }
+    var connectedView = document.getElementById('waConnectedView');
+    var linkView = document.getElementById('waLinkView');
+    var connectedNum = document.getElementById('waConnectedNumber');
+    if (statusEl) statusEl.textContent = '';
+    if (connectedView) connectedView.style.display = phone ? 'block' : 'none';
+    if (linkView) linkView.style.display = phone ? 'none' : 'block';
+    if (connectedNum) connectedNum.textContent = phone ? maskSaved(phone) : '';
     /* Presentational mirror: drive the connection chip off the same state. */
     var badge = document.getElementById('waStatusBadge');
     if (badge) {
@@ -1286,7 +1312,7 @@ function clearFieldError(input){
       if (phone) {
         badge.classList.remove('is-off');
         badge.classList.add('is-on');
-        if (label) label.textContent = 'Connected \u00b7 ' + formatSaved(phone);
+        if (label) label.textContent = 'Connected \u00b7 ' + maskSaved(phone);
       } else {
         badge.classList.remove('is-on');
         badge.classList.add('is-off');
@@ -1366,7 +1392,7 @@ function clearFieldError(input){
       if (!res.ok) {
         return res.json().then(function(body){
           var err = new Error(body.error === 'invalid_otp'
-            ? 'That code is incorrect — try again.'
+            ? 'That code is incorrect �?" try again.'
             : (body.error === 'expired'
               ? 'That code has expired. Request a new one.'
               : (body.error || 'verification_failed')));
@@ -1379,13 +1405,64 @@ function clearFieldError(input){
       currentPhone = body.phone_number || (phonePicker ? phonePicker.getE164() : phoneInp.value.trim());
       showStatus(currentPhone);
       otpRow.style.display = 'none';
-      if (phonePicker) { phonePicker.setValue(currentPhone); }
-      else { phoneInp.value = currentPhone; }
+      otpInp.value = '';
       setMsg('WhatsApp number verified.');
     }).catch(function(e) {
-      setMsg(e.message || 'Verification failed — try again', true);
+      setMsg(e.message || 'Verification failed �?" try again', true);
     }).then(function(){ verifyBtn.disabled = false; });
   });
+
+  var changeBtn = document.getElementById('waChangeBtn');
+  if (changeBtn) {
+    changeBtn.addEventListener('click', function(){
+      setErr('');
+      setMsg('');
+      document.getElementById('waConnectedView').style.display = 'none';
+      document.getElementById('waLinkView').style.display = 'block';
+      otpRow.style.display = 'none';
+      otpInp.value = '';
+      if (phonePicker) { phonePicker.setValue(''); }
+      else { phoneInp.value = ''; }
+      phoneInp.focus();
+      syncSendState();
+    });
+  }
+
+  var disconnectBtn = document.getElementById('waDisconnectBtn');
+  if (disconnectBtn) {
+    disconnectBtn.addEventListener('click', async function(){
+      if (window.voovrConfirm) {
+        var ok = await window.voovrConfirm(
+          'Disconnect this WhatsApp number? You can connect a different number later.',
+          { title: 'Disconnect WhatsApp?', accept: 'Disconnect' }
+        );
+        if (!ok) return;
+      }
+      setErr('');
+      disconnectBtn.disabled = true;
+      disconnectBtn.textContent = 'Disconnecting\u2026';
+      fetch('/api/settings/phone', { method: 'DELETE' })
+        .then(function(res) {
+          if (!res.ok) throw new Error('disconnect_failed');
+          currentPhone = '';
+          otpRow.style.display = 'none';
+          otpInp.value = '';
+          if (phonePicker) { phonePicker.setValue(''); } else { phoneInp.value = ''; }
+          showStatus('');
+          setMsg('WhatsApp number disconnected.');
+          showToast('WhatsApp disconnected');
+        })
+        .catch(function() {
+          setMsg('Could not disconnect — try again', true);
+          showToast('Disconnect failed', true);
+        })
+        .then(function() {
+          disconnectBtn.disabled = false;
+          disconnectBtn.textContent = 'Disconnect';
+          syncSendState();
+        });
+    });
+  }
 
   loadPhone();
 })();

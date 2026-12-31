@@ -1323,6 +1323,43 @@ html:not([data-theme="light"]) .settings-page .st-int__body .st-status.is-off{
 }
 .settings-page #waOtpRow{animation:st-row-in .15s ease both;}
 
+/* Connected-state row: masked number + actions. */
+.settings-page .wa-connected-view{margin-top:2px;}
+.settings-page .wa-connected-row{
+  display:flex;
+  align-items:flex-end;
+  justify-content:space-between;
+  gap:var(--s-4);
+  flex-wrap:wrap;
+}
+.settings-page .wa-connected-meta{display:flex;flex-direction:column;gap:4px;min-width:0;}
+.settings-page .wa-connected-kicker{
+  font-family:var(--font-m);
+  font-size:10px;
+  font-weight:600;
+  letter-spacing:0.08em;
+  text-transform:uppercase;
+  color:var(--s-text-faint);
+}
+.settings-page .wa-connected-number{
+  font-family:var(--font-m);
+  font-size:var(--fs-body);
+  color:var(--s-text);
+  letter-spacing:0.02em;
+}
+.settings-page .wa-connected-actions{display:flex;align-items:center;gap:var(--s-3);flex-wrap:wrap;}
+.settings-page .btn-danger-ghost{
+  background:transparent;
+  color:#e05a6a;
+  border:1px solid rgba(224,90,106,0.35);
+}
+.settings-page .btn-danger-ghost:hover{background:rgba(224,90,106,0.08);border-color:rgba(224,90,106,0.6);}
+html:not([data-theme="light"]) .settings-page .wa-connected-number{color:#EFEAFF;}
+html:not([data-theme="light"]) .settings-page .wa-connected-kicker{color:#B8AECE;}
+@media (max-width:640px){
+  .settings-page .wa-connected-row{align-items:flex-start;flex-direction:column;}
+}
+
 /* Connection chip: 28px pill. A linked number makes the label long, so the
    chip caps its own width and the label truncates rather than pushing the
    header out of shape. */
