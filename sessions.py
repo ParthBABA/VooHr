@@ -276,6 +276,7 @@ def _session_to_json(s) -> dict:
     return {
         "id": str(s["_id"]),
         "employee_id": str(s["employee_id"]) if s.get("employee_id") else None,
+        "needs_employee": bool(s.get("needs_employee")),
         "source": s.get("source", "voice_dictation"),
         "status": s.get("status", "draft"),
         "language": s.get("language", "en"),

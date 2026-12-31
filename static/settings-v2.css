@@ -1300,10 +1300,11 @@ html:not([data-theme="light"]) .settings-page .st-int__body .st-status.is-off{
   font-size:var(--fs-body);
 }
 .settings-page .st-int__actions .st-form-row .form-input::placeholder{color:var(--s-text-faint);}
-/* Field and button are the same 40px control, so the row reads as one unit. */
+/* Field and button share a 44px tap target, so the row reads as one unit. */
+.settings-page .st-int__actions .st-form-row .form-input,
 .settings-page .st-int__actions .st-form-row .btn{
-  height:var(--s-ctl);
-  min-height:var(--s-ctl);
+  height:44px;
+  min-height:44px;
 }
 .settings-page .st-int__actions .st-form-row .form-input:focus-visible{
   outline:none;
@@ -1348,16 +1349,44 @@ html:not([data-theme="light"]) .settings-page .st-int__body .st-status.is-off{
   letter-spacing:0.02em;
 }
 .settings-page .wa-connected-actions{display:flex;align-items:center;gap:var(--s-3);flex-wrap:wrap;}
-.settings-page .btn-danger-ghost{
-  background:transparent;
-  color:#e05a6a;
-  border:1px solid rgba(224,90,106,0.35);
+.settings-page .wa-connected-actions .btn,
+.settings-page .wa-inline-confirm-actions .btn,
+.settings-page .wa-link-actions .btn{
+  height:44px;
+  min-height:44px;
 }
-.settings-page .btn-danger-ghost:hover{background:rgba(224,90,106,0.08);border-color:rgba(224,90,106,0.6);}
+.settings-page .wa-inline-confirm{
+  margin-top:var(--s-3);
+  padding:var(--s-3) var(--s-4);
+  border:1px solid color-mix(in srgb, var(--s-danger) 34%, transparent);
+  border-radius:var(--r-sm);
+  background:color-mix(in srgb, var(--s-danger) 5%, var(--s-bg-nested));
+}
+.settings-page .wa-inline-confirm-text{
+  margin:0 0 var(--s-3);
+  color:var(--s-text);
+  font-size:var(--fs-small);
+  line-height:var(--lh-body);
+  overflow-wrap:anywhere;
+}
+.settings-page .wa-inline-confirm-actions,
+.settings-page .wa-link-actions{
+  display:flex;
+  align-items:center;
+  gap:var(--s-3);
+  flex-wrap:wrap;
+}
+.settings-page .wa-link-actions{margin-top:var(--s-3);}
 html:not([data-theme="light"]) .settings-page .wa-connected-number{color:#EFEAFF;}
 html:not([data-theme="light"]) .settings-page .wa-connected-kicker{color:#B8AECE;}
 @media (max-width:640px){
   .settings-page .wa-connected-row{align-items:flex-start;flex-direction:column;}
+  .settings-page .wa-connected-actions,
+  .settings-page .wa-inline-confirm-actions,
+  .settings-page .wa-link-actions{width:100%;}
+  .settings-page .wa-connected-actions .btn,
+  .settings-page .wa-inline-confirm-actions .btn,
+  .settings-page .wa-link-actions .btn{flex:1 1 auto;}
 }
 
 /* Connection chip: 28px pill. A linked number makes the label long, so the
@@ -1397,7 +1426,7 @@ html:not([data-theme="light"]) .settings-page .wa-connected-kicker{color:#B8AECE
 /* 20 - RESPONSIVE ────────────────────────────────────────────────────── */
 @media (max-width:900px){
   /* Sidebar becomes a horizontally scrollable pill row under the header. */
-  .settings-page .main-content{margin-left:0;}
+  .settings-page .main-content{margin-left:0;transition:none;}
   .settings-page .settings-nav-wrap{
     position:sticky;
     top:72px;
@@ -1412,6 +1441,9 @@ html:not([data-theme="light"]) .settings-page .wa-connected-kicker{color:#B8AECE
   .settings-page .settings-side-top,
   .settings-page .settings-nav-wrap .sidebar-footer{display:none;}
   .settings-page .settings-nav{
+    width:100%;
+    max-width:100%;
+    min-width:0;
     flex-direction:row;
     gap:var(--s-2);
     overflow-x:auto;

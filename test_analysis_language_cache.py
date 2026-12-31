@@ -381,3 +381,18 @@ class TestSessionSerialization:
         assert out["analysis"] is None
         assert out["analysis_language"] == "en"
         assert out["available_analysis_languages"] == []
+
+    def test_needs_employee_is_exposed_as_bool_and_always_present(self):
+        unassigned = _session_to_json({
+            "_id": ObjectId(), "employee_id": None, "needs_employee": True,
+        })
+        assert unassigned["needs_employee"] is True
+
+        assigned = _session_to_json({
+            "_id": ObjectId(), "employee_id": ObjectId(), "needs_employee": False,
+        })
+        assert assigned["needs_employee"] is False
+
+        legacy = _session_to_json({"_id": ObjectId()})
+        assert legacy["needs_employee"] is False
+        assert "employee_lookup" not in legacy

@@ -10,10 +10,11 @@
   font-weight:600;
   letter-spacing:0.04em;
   white-space:nowrap;
-  color:#1f8f5f;
-  background:rgba(31,143,95,0.12);
-  border:1px solid rgba(31,143,95,0.22);
+  color:var(--teal, #33A08F);
+  background:var(--teal-soft, rgba(31,143,95,0.12));
+  border:1px solid color-mix(in srgb, var(--teal, #33A08F) 34%, transparent);
 }
+html[data-theme="light"] .wa-source-pill{color:#146C4B;}
 .wa-source-pill svg{width:11px;height:11px;flex-shrink:0;display:block;}
 .unassigned-label{
   display:inline-flex;
@@ -27,5 +28,9 @@
   white-space:nowrap;
   color:var(--amber, #d39a2a);
   background:var(--amber-soft, rgba(211,154,42,0.12));
-  border:1px solid rgba(211,154,42,0.25);
+  border:1px solid color-mix(in srgb, var(--amber, #d39a2a) 34%, transparent);
+}
+html[data-theme="light"] .unassigned-label{
+  color:#8A4A16;
+  background:rgba(185,106,44,0.12);
 }
