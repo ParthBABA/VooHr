@@ -552,7 +552,7 @@ class TestEmployeeCommandFlow:
         assert _text(env, "plain greeting").status_code == 200
         assert len(env.marks) == before_marks
         assert len(env.db.sessions.docs) == 0
-        assert env.sent and "Employee set karne" in env.sent[-1]
+        assert env.sent == []
 
     def test_unresolved_name_with_note_creates_unassigned_session(self, env):
         _seed_user(env)
@@ -597,8 +597,8 @@ class TestEmployeeCommandFlow:
     def test_no_context_behavior_unchanged(self, env):
         _seed_user(env)
         assert _text(env, "hi there").status_code == 200
-        assert len(env.sent) == 1
-        assert "Employee set karne" in env.sent[0]
+        assert env.sent == []
+        assert env.marks == []
         assert env.db.sessions.docs == []
 
         assert _text(env, "/note My own note").status_code == 200

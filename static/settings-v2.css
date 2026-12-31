@@ -1258,6 +1258,57 @@ html:not([data-theme="light"]) .settings-page .st-int__body .st-status.is-off{
   max-width:var(--s-measure);
 }
 
+/* WhatsApp About disclosure: native details keeps the panel keyboard-operable. */
+.settings-page .wa-about{
+  margin-top:var(--s-4);
+  border:var(--card-border);
+  border-radius:var(--r-sm);
+  background:var(--s-bg-nested);
+  color:var(--s-text);
+}
+.settings-page .wa-about summary{
+  min-height:44px;
+  padding:var(--s-3) var(--s-4);
+  color:var(--s-accent);
+  font-weight:600;
+  cursor:pointer;
+}
+.settings-page .wa-about summary:focus-visible{
+  outline:none;
+  box-shadow:var(--focus);
+  border-radius:var(--r-sm);
+}
+.settings-page .wa-about__content{
+  display:grid;
+  gap:var(--s-3);
+  padding:0 var(--s-4) var(--s-4);
+  font-size:var(--fs-small);
+  line-height:var(--lh-body);
+}
+.settings-page .wa-about__content h3{
+  margin:0 0 var(--s-1);
+  color:var(--s-text);
+  font-size:var(--fs-body);
+}
+.settings-page .wa-about__content p{margin:0;overflow-wrap:anywhere;}
+.settings-page .wa-about__content a{color:var(--s-accent);}
+.settings-page .wa-about__commands{
+  width:100%;
+  table-layout:fixed;
+  border-collapse:collapse;
+}
+.settings-page .wa-about__commands th,
+.settings-page .wa-about__commands td{
+  padding:var(--s-2);
+  border:var(--card-border);
+  text-align:left;
+  vertical-align:top;
+  overflow-wrap:anywhere;
+}
+.settings-page .wa-about__commands th:first-child,
+.settings-page .wa-about__commands td:first-child{width:43%;}
+.settings-page .wa-about__commands code{white-space:normal;}
+
 /* Action area: one column, 8px between the row and whatever it reports. */
 .settings-page .st-int__actions{
   display:flex;

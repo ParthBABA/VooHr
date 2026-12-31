@@ -13,14 +13,13 @@ for the linked user's organization:
               (``recording_device 'whatsapp_document'``)
   * document (other) -> politely declined (only .txt and audio attachments
               are supported); no session is created
-  * text   -> accepted ONLY if the message is forwarded/frequently_forwarded
-              OR starts with a recognised prefix (``/note``, ``/dictate``,
-              ``note:``, ``dictate:``). The prefix is stripped and the rest
-              becomes the transcript (``recording_device 'whatsapp_text'``).
-              Plain greetings, "ok", "hi", Meta's default hello, etc. are
-              ignored — no session/notification/activity is created. A short
-              help reply is sent instead (rate‑limited to once per 6 h per
-              phone).
+  * text   -> accepted if forwarded/frequently_forwarded, starts with a
+              recognised prefix (``/note``, ``/dictate``, ``note:``,
+              ``dictate:``), or has an active employee context. The prefix is
+              stripped and the rest becomes the transcript
+              (``recording_device 'whatsapp_text'``). Other plain text is
+              ignored silently — no read receipt or session/notification/
+              activity is created.
 
 Flow (mirrors jobs.py's background translation/TTS jobs):
 
@@ -78,17 +77,6 @@ logger = logging.getLogger(__name__)
 # STT provider or session store.
 _WHATSAPP_INBOUND_MAX = 50      # messages per phone per window
 _WHATSAPP_INBOUND_WINDOW = 3600 # 1 hour
-
-# Help‑reply rate‑limit (once per 6 h per phone)
-_WHATSAPP_HELP_MAX = 1
-_WHATSAPP_HELP_WINDOW = 21600   # 6 hours
-
-_HELP_TEXT = (
-    "Hi! Employee set karne ke liye '/employee <name>' bhejiye "
-    "(ya '/employee <name>: <note>'), aur khatam karne ke liye '/done'. "
-    "Voice note, message ya .txt forward kijiye, ya '/note <text>' likh ke bhejiye — "
-    "Isse VooVr me save hoga."
-)
 
 _VERIFY_TOKEN_ENV = "WHATSAPP_VERIFY_TOKEN"
 
@@ -362,12 +350,6 @@ def _handle_inbound_message(db, msg) -> None:
                     thread_target = _process_text
                     thread_args = (db, user, phone, text_to_save, active_employee_id)
                 else:
-                    # ignored plain text – send help reply rate‑limited
-                    help_key = f"whatsapp_help:{phone_hash}"
-                    h_allowed, _ = check_rate_limit(db, help_key, _WHATSAPP_HELP_MAX, _WHATSAPP_HELP_WINDOW)
-                    if h_allowed:
-                        send_message(phone, _HELP_TEXT)
-                        record_rate_limit_event(db, help_key, ttl_seconds=_WHATSAPP_HELP_WINDOW)
                     # do NOT count towards inbound rate limit
                     return
     else:

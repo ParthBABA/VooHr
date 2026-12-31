@@ -302,8 +302,10 @@ def test_inbound_lookup_uses_phone_hash_for_format_variants(
     user["phone_hash"] = blind_index("917983582371")
     db.users.docs.append(user)
     sent = []
+    marks = []
     monkeypatch.setattr(whatsapp_routes, "check_rate_limit", lambda *args: (True, 0))
     monkeypatch.setattr(whatsapp_routes, "record_rate_limit_event", lambda *args, **kwargs: None)
+    monkeypatch.setattr(whatsapp_routes, "mark_read", lambda mid: marks.append(mid) or True)
     monkeypatch.setattr(
         whatsapp_routes,
         "send_message",
@@ -313,10 +315,11 @@ def test_inbound_lookup_uses_phone_hash_for_format_variants(
 
     whatsapp_routes._handle_inbound_message(
         db,
-        {"from": sender, "type": "text", "text": {"body": "hi"}},
+        {"from": sender, "id": "wamid.LOOKUP", "type": "text", "text": {"body": "/employee"}},
     )
 
-    assert sent and "isn't linked" not in sent[0]
+    assert sent == []
+    assert marks == ["wamid.LOOKUP"]
     assert "917983582371" not in caplog.text
 
 
@@ -328,8 +331,10 @@ def test_inbound_legacy_lookup_flag(monkeypatch, test_crypto, legacy_enabled):
         "phone_number": "917983582371",
     })
     sent = []
+    marks = []
     monkeypatch.setattr(whatsapp_routes, "check_rate_limit", lambda *args: (True, 0))
     monkeypatch.setattr(whatsapp_routes, "record_rate_limit_event", lambda *args, **kwargs: None)
+    monkeypatch.setattr(whatsapp_routes, "mark_read", lambda mid: marks.append(mid) or True)
     monkeypatch.setattr(
         whatsapp_routes,
         "send_message",
@@ -342,10 +347,16 @@ def test_inbound_legacy_lookup_flag(monkeypatch, test_crypto, legacy_enabled):
 
     whatsapp_routes._handle_inbound_message(
         db,
-        {"from": "917983582371", "type": "text", "text": {"body": "hi"}},
+        {"from": "917983582371", "id": "wamid.LOOKUP", "type": "text", "text": {"body": "/employee"}},
     )
 
-    assert bool(sent and "isn't linked" not in sent[0]) is legacy_enabled
+    if legacy_enabled:
+        assert sent == []
+        assert marks == ["wamid.LOOKUP"]
+    else:
+        assert len(sent) == 1
+        assert "isn't linked" in sent[0]
+        assert marks == []
 
 
 def test_reminder_phone_reads_encrypted_and_legacy_fields(test_crypto):

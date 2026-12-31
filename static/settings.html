@@ -500,6 +500,48 @@ function maybeSyncTimezone(meData) {
 
               <p class="st-help">Verify a phone number to dictate sessions by messaging the VooVr WhatsApp number. A one-time code is sent to the number over WhatsApp itself.</p>
 
+              <details class="wa-about">
+                <summary>How it works</summary>
+                <div class="wa-about__content">
+                  <section>
+                    <h3>What it is</h3>
+                    <p>Send notes and voice notes to VooVr's WhatsApp number and they appear in VooVr. VooVr does not reply on WhatsApp; check the in-app notification.</p>
+                  </section>
+                  <section>
+                    <h3>Ticks</h3>
+                    <p>Blue ticks = VooVr received your message and is saving it. Grey ticks = VooVr did not take it (for example plain text without a command). Nothing is saved for grey ticks.</p>
+                  </section>
+                  <section>
+                    <h3>Commands</h3>
+                    <table class="wa-about__commands">
+                      <thead>
+                        <tr><th scope="col">Command</th><th scope="col">What it does</th></tr>
+                      </thead>
+                      <tbody>
+                        <tr><td><code>/employee &lt;name&gt;</code></td><td>Choose the employee your next notes are about</td></tr>
+                        <tr><td><code>/employee &lt;name&gt;: &lt;note&gt;</code></td><td>Choose the employee and save a note in one message</td></tr>
+                        <tr><td><code>/note &lt;text&gt;</code> (also <code>/dictate</code>)</td><td>Save a text note</td></tr>
+                        <tr><td><code>/done</code> (also <code>/employee off</code>)</td><td>Stop the employee mode</td></tr>
+                        <tr><td>Voice notes, forwarded messages and .txt files</td><td>Saved as notes</td></tr>
+                      </tbody>
+                    </table>
+                  </section>
+                  <section>
+                    <h3>Employee mode</h3>
+                    <p>After /employee &lt;name&gt;, your next messages, voice notes and files are saved for that employee for about 30 minutes, or until you send /done. Use the full name if two people share a first name; if the name is not found or is ambiguous the note is saved as Unassigned.</p>
+                  </section>
+                  <section>
+                    <h3>Where to find notes</h3>
+                    <p>AI Sync &gt; the employee's folder, or AI Sync &gt; Unassigned.</p>
+                  </section>
+                  <section>
+                    <h3>Safety</h3>
+                    <p>Only your verified number can send notes. Do not send passwords or payment details. Managers can only use employees in their team.</p>
+                  </section>
+                  <p><a href="/privacy-policy">Read the privacy policy</a></p>
+                </div>
+              </details>
+
               <div class="st-int__actions">
                 <div id="waConnectedView" class="wa-connected-view" style="display:none;">
                   <div class="wa-connected-row">

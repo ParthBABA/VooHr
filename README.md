@@ -129,28 +129,31 @@ WhatsApp is an **input-only intake channel**. Users can dictate sessions from
 their phone: send a **voice note, text note, or .txt document** to the app's
 WhatsApp Business number and it becomes a draft dictation session (source
 `whatsapp_dictation`), visible under Activities in the notifications hub.
-Accepted messages get blue ticks (`mark_read`); routine acknowledgements and
-"Done" messages are not sent, and success is signalled by an in-app
-notification.
+Accepted messages get blue ticks (`mark_read`); ignored messages get no reply
+and no read receipt (grey ticks). Success is signalled by an in-app
+notification, not a WhatsApp reply.
 
 Meeting reminders go via **Gmail (if connected), Brevo email, and in-app
 notifications**, not WhatsApp. Outgoing WhatsApp messages are billed by Meta;
 legacy WhatsApp reminders remain off unless `WHATSAPP_REMINDERS_ENABLED=true`
 is explicitly set. WhatsApp is still used for the phone-verification OTP and
-limited unlinked-number, failure, unsupported-file, and help replies.
+limited unlinked-number, failure, and unsupported-file replies.
 
 To dictate against a specific employee, send `/employee <name>` first — this
 sets a sticky, org- and scope-filtered context for that sender (no WhatsApp
-reply is sent). Follow it with a voice note, audio document, `.txt` document,
-forwarded text, `/note <text>`, or plain text; each session is saved with that
-`employee_id` and `status="transcribed"` (AI analysis is not auto-run). You can
-also combine it in one message with `/employee <name>: <text>` or
+reply is sent). For about 30 minutes, follow it with a voice note, audio
+document, `.txt` document, forwarded text, `/note <text>`, or plain text; each
+session is saved with that `employee_id` and `status="transcribed"` (AI analysis
+is not auto-run). You can also combine it in one message with
+`/employee <name>: <text>` or
 `/employee <name>` followed by a newline and text. Use `/done`, `/employee off`,
-or `/employee none` to clear the context; unknown `/commands` while a context is
-active are ignored. Names are matched case-/accent-/punctuation-insensitively
-against active, in-scope employees; ambiguous or unmatched names create no
-session and leave the session unassigned with `needs_employee` set in the
-in-app notification so it can be assigned from the UI. Employee names are never
+or `/employee none` to clear the context; unknown `/commands` are ignored
+without a reply or read receipt. Plain text without an active employee
+context, command prefix, or forward marker is also ignored without a reply or
+read receipt. Names are matched case-/accent-/punctuation-insensitively
+against active, in-scope employees; an ambiguous or unmatched name with a note
+creates an unassigned session with `needs_employee` set in the in-app
+notification so it can be assigned from the UI. Employee names are never
 stored in the context document, notifications, audit entries or logs — only
 `employee_id`.
 

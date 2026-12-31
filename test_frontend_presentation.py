@@ -89,6 +89,24 @@ class PresentationTests(unittest.TestCase):
         self.assertIn("fetch('/api/sessions/revoke-others'", source)
         self.assertIn("Signed out of ' + (data.revoked || 0) + ' other devices.'", source)
 
+    def test_whatsapp_about_panel_and_commands(self):
+        source = (ROOT / "static/settings.html").read_text(encoding="utf-8")
+        self.assertIn('<details class="wa-about">', source)
+        self.assertIn("<summary>How it works</summary>", source)
+        self.assertIn('class="wa-about__commands"', source)
+        self.assertIn('<th scope="col">Command</th><th scope="col">What it does</th>', source)
+        for command in (
+            "/employee &lt;name&gt;",
+            "/employee &lt;name&gt;: &lt;note&gt;",
+            "/note &lt;text&gt;",
+            "/dictate",
+            "/done",
+            "/employee off",
+        ):
+            with self.subTest(command=command):
+                self.assertIn(command, source)
+        self.assertIn('href="/privacy-policy"', source)
+
     def test_db_ip_attribution_and_privacy_disclosure(self):
         settings = (ROOT / "static/settings.html").read_text(encoding="utf-8")
         subprocessors = (ROOT / "static/subprocessors.html").read_text(encoding="utf-8")

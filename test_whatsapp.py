@@ -609,7 +609,7 @@ class TestWhatsAppWebhookIntake:
         assert sent == []
         assert mark_read_calls == ["wamid.TESTTEXT"]
 
-    def test_plain_text_without_prefix_sends_help_no_session(self, monkeypatch, mark_read_calls):
+    def test_plain_text_without_prefix_is_ignored_silently(self, monkeypatch, mark_read_calls):
         client, db = _seeded_store(monkeypatch)
         sent = []
         monkeypatch.setattr(wr, "send_message", lambda phone, text: sent.append((phone, text)) or True)
@@ -621,9 +621,7 @@ class TestWhatsAppWebhookIntake:
         assert db.sessions.docs == []
         assert db.notifications.docs == []
 
-        # Help reply sent (once)
-        assert len(sent) == 1
-        assert sent[0][1] == wr._HELP_TEXT
+        assert sent == []
         assert mark_read_calls == []
 
     def test_forwarded_text_creates_session(self, monkeypatch, mark_read_calls):
@@ -667,30 +665,17 @@ class TestWhatsAppWebhookIntake:
         assert len(sessions) == 1
         assert sessions[0]["transcript"]["raw"] == "reminder call"
 
-    def test_help_reply_rate_limited_once_per_6h(self, monkeypatch):
+    def test_unknown_command_without_context_is_ignored_silently(self, monkeypatch, mark_read_calls):
         client, db = _seeded_store(monkeypatch)
         sent = []
         monkeypatch.setattr(wr, "send_message", lambda phone, text: sent.append((phone, text)) or True)
 
-        # First plain text -> help reply
-        r = client.post("/api/whatsapp/webhook", json=_text_payload(_PHONE, "Hello"))
+        r = client.post("/api/whatsapp/webhook", json=_text_payload(_PHONE, "/unknown"))
         assert r.status_code == 200
-        assert len(sent) == 1
-        assert sent[0][1] == wr._HELP_TEXT
-
-        # Second plain text within 6h -> no additional reply
-        sent.clear()
-        r = client.post("/api/whatsapp/webhook", json=_text_payload(_PHONE, "Hi again"))
-        assert r.status_code == 200
-        assert sent == []  # help suppressed
-
-        # Simulate expiry of help rate limit by clearing rate_limits collection
-        db.rate_limits.docs.clear()
-        sent.clear()
-        r = client.post("/api/whatsapp/webhook", json=_text_payload(_PHONE, "After expiry"))
-        assert r.status_code == 200
-        assert len(sent) == 1
-        assert sent[0][1] == wr._HELP_TEXT
+        assert db.sessions.docs == []
+        assert db.notifications.docs == []
+        assert sent == []
+        assert mark_read_calls == []
 
     def test_audio_message_transcribes_and_creates_session(self, monkeypatch, mark_read_calls):
         client, db = _seeded_store(monkeypatch)
