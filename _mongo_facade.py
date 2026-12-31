@@ -127,6 +127,10 @@ class _FakeCollection:
 
     def find_one(self, filt=None, *a, **kw):
         matches = [d for d in self._docs if _match(d, filt or {})]
+        sort = kw.get("sort")
+        if sort and matches:
+            key, direction = sort[0]
+            matches.sort(key=lambda d: _dget(d, key), reverse=direction < 0)
         return dict(matches[0]) if matches else None
 
     def find(self, filt=None, *a, **kw):
@@ -141,8 +145,9 @@ class _FakeCollection:
 
     def insert_one(self, doc):
         d = dict(doc)
+        d.setdefault("_id", ObjectId())
         self._docs.append(d)
-        return SimpleNamespace(inserted_id=d.get("_id"))
+        return SimpleNamespace(inserted_id=d["_id"])
 
     @staticmethod
     def _apply(d, update):
@@ -161,6 +166,12 @@ class _FakeCollection:
                 return SimpleNamespace(matched_count=1)
         return SimpleNamespace(matched_count=0)
 
+    def update_many(self, filt, update):
+        matches = [d for d in self._docs if _match(d, filt)]
+        for d in matches:
+            self._apply(d, update)
+        return SimpleNamespace(matched_count=len(matches), modified_count=len(matches))
+
     def count_documents(self, filt=None):
         return sum(1 for d in self._docs if _match(d, filt or {}))
 
@@ -172,6 +183,8 @@ def _fake_sessions_db():
         employees=_FakeCollection(),
         organizations=_FakeCollection(),
         notifications=_FakeCollection(),
+        users=_FakeCollection(),
+        audit_log=_FakeCollection(),
     )
 
 

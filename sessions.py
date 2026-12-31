@@ -6,9 +6,10 @@ from bson import ObjectId
 from bson.errors import InvalidId
 from flask import Blueprint, jsonify, request, session
 
+from audit_log import ACTION_WHATSAPP_SESSION_ASSIGNED, log_audit_event
 from employee_scoring import _status_for
 from commitment_extraction import run_for_session as run_commitment_extraction
-from employees import _require_auth
+from employees import _NEVER_MATCH, _require_auth, employee_scope_filter_for_user
 from extensions import get_db, check_rate_limit, record_rate_limit_event
 from providers import get_llm_provider, get_storage_provider, get_stt_provider, get_vision_provider
 from providers.llm import LLMTimeoutError, SUPPORTED_ANALYSIS_LANGUAGES
@@ -341,6 +342,7 @@ def _insert_session_doc(
     language="en",
     audio=None,
     extra: dict | None = None,
+    created_by=None,
 ) -> dict:
     """Build and insert a session document — the shared core both the browser
     save flow (``POST /api/sessions``) and the WhatsApp intake channel use.
@@ -376,6 +378,10 @@ def _insert_session_doc(
     }
     if extra:
         doc.update(extra)
+    if created_by:
+        doc["created_by"] = (
+            ObjectId(created_by) if not isinstance(created_by, ObjectId) else created_by
+        )
     result = db.sessions.insert_one(doc)
     doc["_id"] = result.inserted_id
     return doc
@@ -469,6 +475,131 @@ def list_sessions():
     sessions_list = [_session_to_json(_demote_stale_processing(db, s)) for s in cursor]
 
     return jsonify({"sessions": sessions_list, "total": len(sessions_list)})
+
+
+def _current_session_scopes(db, org_id: str):
+    """Return (session_filter, employee_filter) for the logged-in user."""
+    try:
+        uid = ObjectId(session.get("user_id"))
+        org = ObjectId(org_id)
+    except (InvalidId, TypeError):
+        return dict(_NEVER_MATCH), dict(_NEVER_MATCH)
+    user = db.users.find_one({"_id": uid, "org_id": org})
+    if not user:
+        return dict(_NEVER_MATCH), dict(_NEVER_MATCH)
+    role = user.get("role")
+    if role == "admin":
+        return {}, {}
+    if role == "manager":
+        return {"created_by": uid}, employee_scope_filter_for_user(db, org_id, user)
+    return dict(_NEVER_MATCH), dict(_NEVER_MATCH)
+
+
+def _session_preview(s, limit: int = 200) -> str:
+    t = s.get("transcript") or {}
+    text = " ".join(str(t.get("edited") or t.get("raw") or "").split())
+    return text[:limit]
+
+
+@sessions_bp.route("/sessions/unassigned")
+def list_unassigned_sessions():
+    org_id = _require_auth()
+    if not org_id:
+        return jsonify({"error": "not_authenticated"}), 401
+
+    db = get_db()
+    session_scope, _ = _current_session_scopes(db, org_id)
+    query = {
+        "org_id": ObjectId(org_id),
+        "source": "whatsapp_dictation",
+        "employee_id": None,
+    }
+    query.update(session_scope)
+    results = []
+    for s in db.sessions.find(query).sort("created_at", -1).limit(100):
+        item = _session_to_json(_demote_stale_processing(db, s))
+        item["preview"] = _session_preview(s)
+        results.append(item)
+    return jsonify({"sessions": results, "total": db.sessions.count_documents(query)})
+
+
+@sessions_bp.route("/sessions/<session_id>/assign", methods=["POST"])
+def assign_session(session_id: str):
+    org_id = _require_auth()
+    if not org_id:
+        return jsonify({"error": "not_authenticated"}), 401
+
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        data = {}
+    employee_id = data.get("employee_id")
+    if not employee_id:
+        return jsonify({"error": "employee_id_required"}), 400
+
+    try:
+        sid = ObjectId(session_id)
+        eid = ObjectId(employee_id)
+    except (InvalidId, TypeError):
+        return jsonify({"error": "invalid_id"}), 400
+
+    db = get_db()
+    org = ObjectId(org_id)
+    session_scope, employee_scope = _current_session_scopes(db, org_id)
+    query = {"_id": sid, "org_id": org}
+    query.update(session_scope)
+    s = db.sessions.find_one(query)
+    if not s:
+        return jsonify({"error": "not_found"}), 404
+    if s.get("employee_id"):
+        return jsonify({"error": "already_assigned"}), 409
+
+    emp_query = {
+        "_id": eid,
+        "org_id": org,
+        "status": {"$in": ["active", None]},
+    }
+    emp_query.update(employee_scope)
+    emp = db.employees.find_one(emp_query)
+    if not emp:
+        return jsonify({"error": "employee_not_found"}), 404
+
+    now = datetime.now(timezone.utc)
+    update_filter = {"_id": sid, "org_id": org, "employee_id": None}
+    update_filter.update(session_scope)
+    result = db.sessions.update_one(
+        update_filter,
+        {
+            "$set": {"employee_id": eid, "updated_at": now},
+            "$unset": {"needs_employee": "", "employee_lookup": ""},
+        },
+    )
+    if result.matched_count == 0:
+        current = db.sessions.find_one(query)
+        if not current:
+            return jsonify({"error": "not_found"}), 404
+        if current.get("employee_id"):
+            return jsonify({"error": "already_assigned"}), 409
+        return jsonify({"error": "not_found"}), 404
+
+    db.notifications.update_many(
+        {"org_id": org, "source_session_id": sid},
+        {"$set": {"employee_id": eid}, "$unset": {"needs_employee": ""}},
+    )
+    log_audit_event(
+        db,
+        org_id,
+        session.get("user_id"),
+        None,
+        ACTION_WHATSAPP_SESSION_ASSIGNED,
+        "session",
+        sid,
+        None,
+        {"employee_id": str(eid)},
+    )
+    updated = db.sessions.find_one({"_id": sid})
+    if not updated:
+        return jsonify({"error": "not_found"}), 404
+    return jsonify(_session_to_json(updated)), 200
 
 
 @sessions_bp.route("/sessions/<session_id>")

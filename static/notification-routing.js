@@ -1,5 +1,5 @@
 (function() {
-  var ACTIVITY_TYPES = ['translation_ready', 'audio_ready', 'session_ready'];
+  var ACTIVITY_TYPES = ['translation_ready', 'audio_ready', 'session_ready', 'whatsapp_notice'];
   var MEETING_TYPES = ['meeting_reminder', 'meeting_event', 'memory_overdue', 'delivery_failed'];
 
   function categoryOf(n) {
@@ -11,8 +11,12 @@
   }
 
   function targetUrl(n) {
+    if (n && n.type === 'whatsapp_notice') return '/sync';
     var category = categoryOf(n);
     if (category === 'activity') {
+      if (!n.employee_id) {
+        return '/sync?unassigned=1' + (n.source_session_id ? '&session_id=' + encodeURIComponent(n.source_session_id) : '');
+      }
       var query = [];
       if (n.source_session_id) query.push('session_id=' + encodeURIComponent(n.source_session_id));
       if (n.employee_id) query.push('employee_id=' + encodeURIComponent(n.employee_id));

@@ -15,6 +15,7 @@ import textwrap
 
 import pytest
 from bson import ObjectId
+from flask import Flask, session as flask_session
 
 # notifications -> employees -> config requires SECRET_KEY at import time.
 os.environ.setdefault("SECRET_KEY", "test-secret-key")
@@ -24,7 +25,10 @@ import notifications as notif_mod
 ROOT = Path(__file__).parent
 
 
-@pytest.mark.parametrize("notif_type", ["translation_ready", "audio_ready", "session_ready"])
+@pytest.mark.parametrize(
+    "notif_type",
+    ["translation_ready", "audio_ready", "session_ready", "whatsapp_notice"],
+)
 def test_job_completions_are_activities(notif_type):
     assert notif_mod._notification_category(notif_type) == "activity"
 
@@ -51,6 +55,25 @@ def test_categories_do_not_overlap():
     assert not (
         notif_mod.ACTIVITY_NOTIFICATION_TYPES & notif_mod.MEETING_NOTIFICATION_TYPES
     )
+
+
+def test_manager_without_employee_scope_can_see_own_whatsapp_notice(monkeypatch):
+    user_id = ObjectId()
+    org_id = ObjectId()
+    app = Flask(__name__)
+    app.config["SECRET_KEY"] = "test-secret-key"
+    monkeypatch.setattr(notif_mod, "_notification_scope_employee_ids", lambda db, org: [])
+
+    with app.test_request_context("/"):
+        flask_session["user_id"] = str(user_id)
+        query = notif_mod._scoped_notification_filter(
+            None, str(org_id), {"org_id": org_id}
+        )
+
+    assert query["$or"] == [
+        {"_id": None},
+        {"type": "whatsapp_notice", "recipient_user_id": user_id},
+    ]
 
 
 def test_every_notification_type_created_by_the_app_is_categorised_on_purpose():
@@ -226,6 +249,48 @@ def test_mark_read_never_blocks_navigation():
 
 def _routing_js():
     return (ROOT / "static" / "notification-routing.js").read_text(encoding="utf-8")
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+def test_activity_notification_targets_unassigned_inbox_or_employee_workspace(tmp_path):
+    harness = tmp_path / "target-url.js"
+    harness.write_text(textwrap.dedent(r"""
+        const fs = require('fs');
+        const vm = require('vm');
+        const sandbox = {
+          Promise, setTimeout, clearTimeout, JSON, console, Date, Math,
+          Array, Object, String, Number,
+          document: {
+            getElementById: () => null,
+            createElement: () => ({ setAttribute() {}, appendChild() {}, className: '' }),
+          },
+          matchMedia: () => ({ matches: false }),
+        };
+        sandbox.window = sandbox;
+        vm.createContext(sandbox);
+        vm.runInContext(fs.readFileSync(process.argv[2], 'utf8'), sandbox);
+        const route = sandbox.VooNotif.targetUrl;
+        console.log(JSON.stringify([
+          route({ type: 'session_ready', employee_id: null, source_session_id: 'session-1' }),
+          route({ type: 'session_ready', employee_id: 'employee-1', source_session_id: 'session-1' }),
+          route({ type: 'whatsapp_notice', category: 'activity' }),
+        ]));
+    """), encoding="utf-8")
+    js = ROOT / "static" / "notification-routing.js"
+
+    proc = subprocess.run(
+        [_NODE, str(harness), str(js)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+    assert proc.returncode == 0, proc.stderr[:2000]
+    assert json.loads(proc.stdout.strip().splitlines()[-1]) == [
+        "/sync?unassigned=1&session_id=session-1",
+        "/workspace?session_id=session-1&employee_id=employee-1",
+        "/sync",
+    ]
 
 
 def test_bulk_mark_read_helpers_always_resolve():

@@ -45,6 +45,7 @@ import re
 import threading
 from datetime import datetime, timezone
 
+from bson import ObjectId
 from flask import Blueprint, Response, jsonify, request
 
 from audit_log import (
@@ -89,6 +90,13 @@ _HELP_TEXT = (
     "Voice note, message ya .txt forward kijiye, ya '/note <text>' likh ke bhejiye — "
     "Isse VooVr me save hoga."
 )
+
+_NOTICE_RATE_MAX = 1
+_NOTICE_RATE_WINDOW = 60
+_NOTICE_SUMMARIES = {
+    "not_found": "Could not find a unique active employee for that name. Check the name and try again.",
+    "ambiguous": "More than one employee matches that name. Use the full name.",
+}
 
 _VERIFY_TOKEN_ENV = "WHATSAPP_VERIFY_TOKEN"
 
@@ -144,6 +152,7 @@ def _handle_employee_command(db, user, cmd, msg_ts):
     if cmd["action"] == "unresolved":
         lookup = cmd.get("lookup", "not_found")
         logger.info("whatsapp_context=unresolved resolved=False status=%s", lookup)
+        _notify_employee_unresolved(db, user, lookup)
         note = cmd.get("note") or ""
         if not note:
             return None
@@ -152,6 +161,7 @@ def _handle_employee_command(db, user, cmd, msg_ts):
     status, emp = resolve_employee(db, user, cmd["name"])
     if status != "resolved":
         logger.info("whatsapp_context=unresolved resolved=False status=%s", status)
+        _notify_employee_unresolved(db, user, status)
         note = cmd.get("note") or ""
         if not note:
             return None
@@ -173,6 +183,38 @@ def _handle_employee_command(db, user, cmd, msg_ts):
     if not note:
         return None
     return note, emp["_id"], None
+
+
+def _notify_employee_unresolved(db, user, status: str) -> None:
+    """Create one rate-limited in-app notice when ``/employee`` cannot resolve.
+
+    The typed name is never stored or logged; no WhatsApp reply is sent.
+    """
+    org_id = user["org_id"]
+    uid = user["_id"]
+    if not isinstance(uid, ObjectId):
+        uid = ObjectId(uid)
+    key = f"whatsapp_notice:{uid}"
+    allowed, _ = check_rate_limit(db, key, _NOTICE_RATE_MAX, _NOTICE_RATE_WINDOW)
+    if not allowed:
+        return
+    db.notifications.insert_one({
+        "org_id": org_id,
+        "type": "whatsapp_notice",
+        "category": "activity",
+        "headline": "WhatsApp: employee not set",
+        "summary": _NOTICE_SUMMARIES[status],
+        "confidence": 0,
+        "employee_id": None,
+        "recipient_user_id": uid,
+        "source_session_id": None,
+        "meeting_id": None,
+        "detail_key": None,
+        "read": False,
+        "created_at": _now(),
+    })
+    record_rate_limit_event(db, key, ttl_seconds=_NOTICE_RATE_WINDOW)
+
 
 # ── Document-attachment handling ────────────────────────────────────────────
 # WhatsApp sends a file attachment as a ``document``-type message. Only plain
@@ -409,6 +451,7 @@ def _process_voice_note(db, user, phone, media_id, mime_type, stt, employee_id=N
             recording_type=mime_type or "audio",
             language="en",
             extra=extra,
+            created_by=user.get("_id"),
         )
         _finish_intake(db, user, session)
     except Exception:
@@ -435,6 +478,7 @@ def _process_text(db, user, phone, text, employee_id=None, extra=None) -> None:
             recording_type="text",
             language="en",
             extra=extra,
+            created_by=user.get("_id"),
         )
         _finish_intake(db, user, session)
     except Exception:
@@ -469,6 +513,7 @@ def _process_document_text(db, user, phone, media_id, employee_id=None, extra=No
             recording_type="text",
             language="en",
             extra=extra,
+            created_by=user.get("_id"),
         )
         _finish_intake(db, user, session)
     except Exception:
@@ -500,6 +545,7 @@ def _process_document_audio(db, user, phone, media_id, mime_type, stt, employee_
             recording_type=mime_type or "audio",
             language="en",
             extra=extra,
+            created_by=user.get("_id"),
         )
         _finish_intake(db, user, session)
     except Exception:

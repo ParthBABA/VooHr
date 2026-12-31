@@ -89,6 +89,23 @@ class PresentationTests(unittest.TestCase):
         self.assertIn("fetch('/api/sessions/revoke-others'", source)
         self.assertIn("Signed out of ' + (data.revoked || 0) + ' other devices.'", source)
 
+    def test_sync_unassigned_inbox_uses_escaped_data_and_route_state(self):
+        source = (ROOT / "static/sync.html").read_text(encoding="utf-8")
+        for expected in (
+            "function unassignedFolderCardMarkup()",
+            'role="button" tabindex="0"',
+            "fetch('/api/sessions/unassigned",
+            "escHtml(item.preview || 'No transcript preview')",
+            "class=\"unassigned-employee-picker\"",
+            "'/assign'",
+            "params.get('unassigned') === '1'",
+            "currentUnassignedSessionId",
+            "is-highlighted",
+            "min-height:44px",
+        ):
+            with self.subTest(expected=expected):
+                self.assertIn(expected, source)
+
     def test_db_ip_attribution_and_privacy_disclosure(self):
         settings = (ROOT / "static/settings.html").read_text(encoding="utf-8")
         subprocessors = (ROOT / "static/subprocessors.html").read_text(encoding="utf-8")

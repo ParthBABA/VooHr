@@ -59,10 +59,13 @@ class _Collection:
                 return False
         return True
 
-    def find_one(self, q, projection=None):
+    def find_one(self, q, projection=None, sort=None):
         matches = [d for d in self.docs if self._match(d, q)]
         if not matches:
             return None
+        if sort:
+            key, direction = sort[0]
+            matches.sort(key=lambda d: d.get(key), reverse=direction < 0)
         doc = matches[0]
         if projection:
             return {k: doc[k] for k in doc if k in projection or k == "_id"}
@@ -96,6 +99,17 @@ class _Collection:
                 for key, delta in values.items():
                     matches[0][key] = matches[0].get(key, 0) + delta
         return mock.Mock(matched_count=1)
+
+    def update_many(self, q, update):
+        matches = [d for d in self.docs if self._match(d, q)]
+        for doc in matches:
+            for op, values in (update or {}).items():
+                if op == "$set":
+                    doc.update(values)
+                elif op == "$unset":
+                    for key in values:
+                        doc.pop(key, None)
+        return mock.Mock(matched_count=len(matches), modified_count=len(matches))
 
     def delete_many(self, q):
         before = len(self.docs)
@@ -476,6 +490,7 @@ class TestEmployeeCommandFlow:
         assert session["analyses"] == {}
         assert session["source"] == "whatsapp_dictation"
         assert session["transcript"]["raw"] == "Discussed leave policy"
+        assert session["created_by"] == user["_id"]
         notif = _last_notification(env)
         assert notif["type"] == "session_ready"
         assert notif["employee_id"] == emp["_id"]
@@ -616,6 +631,62 @@ class TestEmployeeCommandFlow:
         assert env.db.whatsapp_contexts.docs == []
         assert env.db.sessions.docs == []
         assert env.sent == []
+
+
+class TestEmployeeResolutionNotice:
+    @pytest.mark.parametrize(
+        "ambiguous,note",
+        [(False, ""), (False, ": save this note"), (True, ""), (True, ": save this note")],
+    )
+    def test_unresolved_employee_notice_is_generic_and_in_app_only(
+        self, env, ambiguous, note
+    ):
+        _seed_user(env)
+        if ambiguous:
+            _seed_employee(env, "Rahul Sharma")
+            _seed_employee(env, "Rahul Shah")
+            typed_name = "Rahul Sha"
+            expected = "More than one employee matches that name. Use the full name."
+        else:
+            typed_name = "Private Person"
+            expected = (
+                "Could not find a unique active employee for that name. "
+                "Check the name and try again."
+            )
+
+        assert _text(env, f"/employee {typed_name}{note}").status_code == 200
+
+        notices = [
+            item for item in env.db.notifications.docs
+            if item.get("type") == "whatsapp_notice"
+        ]
+        assert len(notices) == 1
+        assert notices[0]["category"] == "activity"
+        assert notices[0]["headline"] == "WhatsApp: employee not set"
+        assert notices[0]["summary"] == expected
+        assert typed_name not in json.dumps(notices[0], default=str)
+        assert env.sent == []
+        if note:
+            assert _last_session(env)["employee_id"] is None
+        else:
+            assert env.db.sessions.docs == []
+
+    def test_unresolved_notice_is_rate_limited_per_user_per_minute(self, env):
+        user = _seed_user(env)
+
+        assert _text(env, "/employee Missing One").status_code == 200
+        assert _text(env, "/employee Missing Two").status_code == 200
+
+        notices = [
+            item for item in env.db.notifications.docs
+            if item.get("type") == "whatsapp_notice"
+        ]
+        assert len(notices) == 1
+        assert env.sent == []
+        assert sum(
+            item.get("key") == f"whatsapp_notice:{user['_id']}"
+            for item in env.db.rate_limits.docs
+        ) == 1
 
 
 class TestNoEmployeeNamesOrTranscriptsInOutputs:

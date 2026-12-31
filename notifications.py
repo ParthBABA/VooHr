@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 
 from bson import ObjectId
 from bson.errors import InvalidId
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, jsonify, request, session
 
 from employees import _require_auth, _employee_scope_filter, _NEVER_MATCH
 from extensions import get_db
@@ -22,7 +22,7 @@ logger = logging.getLogger(__name__)
 #   risk     → genuine risk-drift signals (also the fallback for unknown
 #              types, which preserves the previous behaviour)
 ACTIVITY_NOTIFICATION_TYPES = frozenset({
-    "translation_ready", "audio_ready", "session_ready",
+    "translation_ready", "audio_ready", "session_ready", "whatsapp_notice",
 })
 MEETING_NOTIFICATION_TYPES = frozenset({
     "meeting_reminder", "meeting_event", "memory_overdue", "delivery_failed",
@@ -72,12 +72,19 @@ def _scoped_notification_filter(db, org_id, base):
     allowed = _notification_scope_employee_ids(db, org_id)
     if allowed is None:
         return base
-    if not allowed:
-        base = dict(base)
-        base["_id"] = None
-        return base
     base = dict(base)
-    base["employee_id"] = {"$in": allowed}
+    uid = session.get("user_id")
+    try:
+        own_notice = (
+            {"type": "whatsapp_notice", "recipient_user_id": ObjectId(uid)}
+            if uid else {"_id": None}
+        )
+    except InvalidId:
+        own_notice = {"_id": None}
+    employee_notifications = (
+        {"employee_id": {"$in": allowed}} if allowed else {"_id": None}
+    )
+    base["$or"] = [employee_notifications, own_notice]
     return base
 
 

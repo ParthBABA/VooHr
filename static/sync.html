@@ -126,6 +126,24 @@
   .preview-chip.low{color:var(--red);background:var(--red-soft);}
   .preview-chip.pending{color:var(--ivory-faint);background:var(--surface);}
   .preview-chip.warn{color:var(--amber);background:var(--amber-soft);}
+  .unassigned-folder-card{outline:none;}
+  .unassigned-folder-card:focus-visible{outline:2px solid var(--amber);outline-offset:4px;border-radius:10px;}
+  .unassigned-folder-card .folder-card-avatar{font-family:var(--font-m);font-size:0.65rem;}
+  .unassigned-folder-count{font-family:var(--font-m);font-size:0.68rem;color:var(--amber);}
+  .unassigned-view-intro{font-family:var(--font-m);font-size:0.68rem;color:var(--ivory-dim);margin:0 0 1rem;}
+  .unassigned-session-row{display:flex;flex-direction:column;align-items:stretch;gap:0.9rem;}
+  .unassigned-session-row.is-highlighted{border-color:var(--amber);box-shadow:0 0 0 2px var(--amber-soft);}
+  .unassigned-session-top{display:flex;align-items:center;gap:0.8rem;flex-wrap:wrap;}
+  .unassigned-session-date{font-family:var(--font-m);font-size:0.62rem;color:var(--ivory-faint);}
+  .unassigned-session-preview{margin:0;font-family:var(--font-rc);font-size:0.82rem;line-height:1.5;color:var(--ivory-dim);overflow-wrap:anywhere;}
+  .unassigned-assign-controls{display:flex;align-items:center;gap:0.6rem;}
+  .unassigned-employee-picker{flex:1;min-width:0;min-height:44px;padding:0.5rem 0.7rem;background:var(--surface);border:1px solid var(--border);border-radius:6px;color:var(--ivory);font-family:var(--font-m);font-size:0.7rem;}
+  .unassigned-employee-picker:focus-visible,.unassigned-assign-button:focus-visible{outline:2px solid var(--amber);outline-offset:2px;}
+  .unassigned-assign-button{min-height:44px;}
+  @media(max-width:640px){
+    .unassigned-assign-controls{align-items:stretch;flex-direction:column;}
+    .unassigned-employee-picker,.unassigned-assign-button{width:100%;}
+  }
   .folder-empty{text-align:center;padding:3rem 1rem;}
   .folder-empty svg{margin-bottom:0.8rem;opacity:0.25;}
   .folder-empty .fe-title{font-family:var(--font-rc);font-size:0.9rem;color:var(--ivory-dim);margin-bottom:0.3rem;}
@@ -246,6 +264,10 @@ var employees = [];
 var folderCache = {};
 var currentView = 'grid';
 var currentFolderId = null;
+var unassignedSessions = [];
+var unassignedCount = 0;
+var unassignedFetchVersion = 0;
+var currentUnassignedSessionId = null;
 
 function escHtml(str) {
   if (!str) return '';
@@ -361,6 +383,68 @@ function unassignedLabel(s) {
   return '';
 }
 
+function unassignedFolderCardMarkup() {
+  return '<div class="folder-card unassigned-folder-card" data-action="open-unassigned" role="button" tabindex="0" aria-label="Unassigned WhatsApp notes, ' + escHtml(String(unassignedCount)) + ' items">' +
+    '<div class="ffolder big ffolder-transparent">' +
+      '<div class="folder-card-inner">' +
+        '<div class="folder-card-top">' +
+          '<div class="folder-card-avatar" aria-hidden="true">WA</div>' +
+          '<div>' +
+            '<div class="folder-card-name">Unassigned</div>' +
+            '<div class="folder-card-id">WhatsApp notes</div>' +
+          '</div>' +
+        '</div>' +
+        '<div class="folder-card-meta">' +
+          '<span class="folder-empty-hint">Open unassigned notes</span>' +
+          '<span class="unassigned-folder-count">' + escHtml(String(unassignedCount)) + '</span>' +
+        '</div>' +
+      '</div>' +
+    '</div>' +
+  '</div>';
+}
+
+function bindUnassignedFolderCard(container) {
+  var card = container.querySelector('[data-action="open-unassigned"]');
+  if (!card) return;
+  card.addEventListener('click', function() { openUnassignedFolder(null, true); });
+  card.addEventListener('keydown', function(e) {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      openUnassignedFolder(null, true);
+    }
+  });
+}
+
+function loadUnassignedData() {
+  var requestVersion = ++unassignedFetchVersion;
+  return fetch('/api/sessions/unassigned?_t=' + Date.now())
+    .then(function(r) {
+      if (!r.ok) throw new Error('Failed to load unassigned sessions');
+      return r.json();
+    })
+    .then(function(data) {
+      if (requestVersion !== unassignedFetchVersion) return;
+      unassignedSessions = Array.isArray(data.sessions) ? data.sessions : [];
+      unassignedCount = Number(data.total) || 0;
+      document.querySelectorAll('.unassigned-folder-count').forEach(function(el) {
+        el.textContent = String(unassignedCount);
+      });
+      var card = document.querySelector('.unassigned-folder-card');
+      if (card) {
+        card.setAttribute(
+          'aria-label',
+          'Unassigned WhatsApp notes, ' + unassignedCount + ' items'
+        );
+      }
+      if (currentView === 'unassigned') renderUnassignedSessions(unassignedSessions);
+    })
+    .catch(function(err) {
+      if (requestVersion !== unassignedFetchVersion) return;
+      console.error('Failed to load unassigned sessions:', err);
+      showToast('Could not load Unassigned notes', true);
+    });
+}
+
 /* ── Department list (derived from employees) ── */
 function getDepartments() {
   var seen = {};
@@ -406,6 +490,7 @@ function renderGrid() {
 
   var gridEl = document.getElementById('folderGrid');
   renderFolderCards(gridEl, employees);
+  loadUnassignedData();
 
   document.getElementById('gridSearch').addEventListener('input', debounce(function() { applyGridFilters(); }, 150));
   document.getElementById('gridDeptFilter').addEventListener('change', function() { applyGridFilters(); });
@@ -437,17 +522,19 @@ function applyGridFilters() {
 }
 
 function renderFolderCards(container, list) {
+  var unassignedCard = unassignedFolderCardMarkup();
   if (!list.length) {
-    container.innerHTML =
+    container.innerHTML = unassignedCard +
       '<div class="folder-grid-empty" style="grid-column:1/-1;">' +
         '<svg viewBox="0 0 24 24" width="40" height="40" fill="none" stroke="var(--ivory-dim)" stroke-width="1.5"><path d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 00-3-3.87"/><path d="M16 3.13a4 4 0 010 7.75"/></svg>' +
         '<div class="fge-title">No employees found</div>' +
         '<div class="fge-sub">Try adjusting your search or filters</div>' +
       '</div>';
+    bindUnassignedFolderCard(container);
     return;
   }
 
-  var frag = '';
+  var frag = unassignedCard;
   list.forEach(function(emp) {
     var ini = initials(emp.name);
     var id = emp.id == null ? '' : emp.id;
@@ -480,11 +567,13 @@ function renderFolderCards(container, list) {
   container.innerHTML = frag;
 
   container.querySelectorAll('.folder-card').forEach(function(card) {
+    if (card.getAttribute('data-action') === 'open-unassigned') return;
     card.addEventListener('click', function() {
       var empId = card.getAttribute('data-emp-id');
       if (empId) openFolder(empId);
     });
   });
+  bindUnassignedFolderCard(container);
 
   if (window.gsap) {
     var cards = container.querySelectorAll('.folder-card');
@@ -600,9 +689,173 @@ function openFolder(empId) {
   loadFolderSessions(empId);
 }
 
+function openUnassignedFolder(sessionId, pushHistory) {
+  currentView = 'unassigned';
+  currentFolderId = null;
+  currentUnassignedSessionId = sessionId || null;
+
+  document.getElementById('pageTitle').textContent = 'Unassigned';
+  document.getElementById('breadcrumbRow').innerHTML =
+    '<a href="#" id="unassignedBcGrid">Dashboard</a> <span class="bc-sep">/</span> ' +
+    '<a href="#" id="unassignedBcSync">AI Sync</a> <span class="bc-sep">/</span> ' +
+    '<span>Unassigned</span>';
+  document.getElementById('unassignedBcGrid').addEventListener('click', function(e) {
+    e.preventDefault();
+    showGrid();
+  });
+  document.getElementById('unassignedBcSync').addEventListener('click', function(e) {
+    e.preventDefault();
+    showGrid();
+  });
+
+  var html =
+    '<div class="unassigned-view">' +
+      '<div class="folder-header">' +
+        '<div>' +
+          '<div class="folder-header-name">Unassigned WhatsApp notes</div>' +
+          '<div class="folder-header-meta">Assign a note to an employee to find it in their folder.</div>' +
+        '</div>' +
+        '<button class="btn btn-sm btn-outline" id="unassignedBackBtn" type="button">All employees</button>' +
+      '</div>' +
+      '<div class="unassigned-view-intro">Newest notes appear first. Assignments are limited to employees in your access scope.</div>' +
+      '<div class="folder-sessions-header">' +
+        '<div class="folder-sessions-title">WhatsApp notes</div>' +
+        '<div class="folder-sessions-count" id="unassignedListCount">Loading...</div>' +
+      '</div>' +
+      '<div class="session-list" id="unassignedSessionList"></div>' +
+      '<div class="folder-empty" id="unassignedEmpty" style="display:none;">' +
+        '<svg viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="var(--ivory-dim)" stroke-width="1.5"><path d="M20 11.5a8.5 8.5 0 0 1-8.5 8.5c-1.5 0-2.9-.4-4.1-1.1L4 20l1.2-3.2A8.5 8.5 0 1 1 20 11.5Z"/></svg>' +
+        '<div class="fe-title">No unassigned WhatsApp notes</div>' +
+        '<div class="fe-sub">New notes that need an employee will appear here.</div>' +
+      '</div>' +
+    '</div>';
+  document.getElementById('contentArea').innerHTML = html;
+  document.getElementById('unassignedBackBtn').addEventListener('click', showGrid);
+
+  if (pushHistory && window.history && window.history.pushState) {
+    var url = '/sync?unassigned=1';
+    if (sessionId) url += '&session_id=' + encodeURIComponent(sessionId);
+    window.history.pushState(
+      { unassigned: true, session_id: sessionId || null },
+      '',
+      url
+    );
+  }
+
+  loadUnassignedData();
+}
+
+function renderUnassignedSessions(sessions) {
+  var listEl = document.getElementById('unassignedSessionList');
+  var countEl = document.getElementById('unassignedListCount');
+  var emptyEl = document.getElementById('unassignedEmpty');
+  if (!listEl) return;
+
+  listEl.innerHTML = '';
+  countEl.textContent = unassignedCount + ' note' + (unassignedCount !== 1 ? 's' : '');
+  if (!sessions.length) {
+    emptyEl.style.display = 'block';
+    return;
+  }
+  emptyEl.style.display = 'none';
+
+  var selectableEmployees = employees.filter(function(emp) {
+    return !emp.status || emp.status === 'active';
+  }).slice().sort(function(a, b) {
+    return (a.name || '').localeCompare(b.name || '');
+  });
+
+  sessions.forEach(function(item) {
+    var sessionId = String(item.id || '');
+    var optionMarkup = selectableEmployees.map(function(emp) {
+      var employeeId = emp.id == null ? '' : String(emp.id);
+      var label = (emp.name || 'Unnamed') +
+        (emp.employee_id ? ' · ' + emp.employee_id : '');
+      return '<option value="' + escHtml(employeeId) + '">' + escHtml(label) + '</option>';
+    }).join('');
+    var row = document.createElement('div');
+    row.className = 'session-row unassigned-session-row' +
+      (currentUnassignedSessionId && sessionId === String(currentUnassignedSessionId) ? ' is-highlighted' : '');
+    row.setAttribute('data-session-id', escHtml(sessionId));
+    row.innerHTML =
+      '<div class="unassigned-session-top">' +
+        sourcePill(item) +
+        '<span class="unassigned-session-date">' + escHtml(formatDate(item.created_at)) + '</span>' +
+      '</div>' +
+      '<p class="unassigned-session-preview">' + escHtml(item.preview || 'No transcript preview') + '</p>' +
+      '<div class="unassigned-assign-controls">' +
+        '<select class="unassigned-employee-picker" aria-label="Choose an employee for this note">' +
+          '<option value="">' + (selectableEmployees.length ? 'Choose employee' : 'No active employees available') + '</option>' +
+          optionMarkup +
+        '</select>' +
+        '<button class="btn btn-sm btn-primary unassigned-assign-button" type="button" disabled>Assign</button>' +
+      '</div>';
+
+    var picker = row.querySelector('.unassigned-employee-picker');
+    var button = row.querySelector('.unassigned-assign-button');
+    picker.addEventListener('change', function() {
+      button.disabled = !picker.value;
+    });
+    button.addEventListener('click', function() {
+      assignUnassignedSession(sessionId, picker, button);
+    });
+    listEl.appendChild(row);
+  });
+
+  if (currentUnassignedSessionId) {
+    var highlighted = listEl.querySelector('.is-highlighted');
+    if (highlighted) highlighted.scrollIntoView({ block: 'center' });
+  }
+}
+
+function assignUnassignedSession(sessionId, picker, button) {
+  var employeeId = picker.value;
+  if (!employeeId) return;
+  button.disabled = true;
+
+  fetch('/api/sessions/' + encodeURIComponent(sessionId) + '/assign', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ employee_id: employeeId })
+  })
+  .then(function(response) {
+    return response.json().then(function(data) {
+      if (!response.ok) {
+        var error = new Error(data.error || 'Assignment failed');
+        error.status = response.status;
+        throw error;
+      }
+      return data;
+    });
+  })
+  .then(function() {
+    unassignedSessions = unassignedSessions.filter(function(item) {
+      return String(item.id) !== String(sessionId);
+    });
+    unassignedCount = Math.max(0, unassignedCount - 1);
+    document.querySelectorAll('.unassigned-folder-count').forEach(function(el) {
+      el.textContent = String(unassignedCount);
+    });
+    renderUnassignedSessions(unassignedSessions);
+    showToast('Note assigned. Open it from the employee folder.');
+    loadUnassignedData();
+  })
+  .catch(function(err) {
+    console.error('Failed to assign WhatsApp note:', err);
+    button.disabled = false;
+    if (err.status === 404 || err.status === 409) {
+      showToast('That note or employee is no longer available. Refreshing the inbox.', true);
+      loadUnassignedData();
+    } else {
+      showToast('Could not assign the note. Please try again.', true);
+    }
+  });
+}
+
 function showGrid() {
   currentView = 'grid';
   currentFolderId = null;
+  currentUnassignedSessionId = null;
 
   if (window.history && window.history.pushState) {
     window.history.pushState({}, '', '/sync');
@@ -831,7 +1084,12 @@ function handleCreateSession(empId) {
    ═══════════════════════════════════════════════════════════ */
 
 function handlePopState() {
-  var empId = new URLSearchParams(window.location.search).get('employee_id');
+  var params = new URLSearchParams(window.location.search);
+  if (params.get('unassigned') === '1') {
+    openUnassignedFolder(params.get('session_id'), false);
+    return;
+  }
+  var empId = params.get('employee_id');
   if (empId) {
     var emp = employees.find(function(e) { return String(e.id) === String(empId); });
     if (emp) {
@@ -868,7 +1126,12 @@ document.addEventListener('DOMContentLoaded', function() {
     .then(function(data) {
       employees = (data && data.employees) || [];
 
-      var empId = new URLSearchParams(window.location.search).get('employee_id');
+      var params = new URLSearchParams(window.location.search);
+      if (params.get('unassigned') === '1') {
+        openUnassignedFolder(params.get('session_id'), false);
+        return;
+      }
+      var empId = params.get('employee_id');
       if (empId) {
         var emp = employees.find(function(e) { return String(e.id) === String(empId); });
         if (emp) {
