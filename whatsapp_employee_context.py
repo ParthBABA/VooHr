@@ -29,6 +29,8 @@ DEFAULT_CONTEXT_MINUTES = 30
 MIN_CONTEXT_MINUTES = 5
 MAX_CONTEXT_MINUTES = 240
 CONTEXT_COLLECTION = "whatsapp_contexts"
+# Legacy employees may have no status field; app treats missing as active.
+_ACTIVE_STATUS = {"$in": ["active", None]}
 
 _PUNCT_RE = re.compile(r"[^\w\s]+", re.UNICODE)
 
@@ -99,7 +101,7 @@ def resolve_employee(db, user, name_query) -> tuple[str, dict | None]:
     if scope == _NEVER_MATCH:
         return "not_found", None
 
-    mongo_query = {"org_id": _org_key(org_key), "status": "active", **scope}
+    mongo_query = {"org_id": _org_key(org_key), "status": _ACTIVE_STATUS, **scope}
     candidates = []
     for emp in db.employees.find(mongo_query).limit(SEARCH_SCAN_LIMIT):
         try:
@@ -222,7 +224,7 @@ def get_active_employee(db, user, msg_ts):
         clear_context(db, user)
         return None
     emp = db.employees.find_one(
-        {"_id": emp_id, "org_id": _org_key(org_key), "status": "active", **scope}
+        {"_id": emp_id, "org_id": _org_key(org_key), "status": _ACTIVE_STATUS, **scope}
     )
     if not emp:
         clear_context(db, user)

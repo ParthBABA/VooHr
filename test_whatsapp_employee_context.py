@@ -214,10 +214,11 @@ def _seed_employee(env, name, emp_id=None, org_id=_ORG, status="active", reports
     emp = {
         "_id": emp_id or ObjectId(),
         "org_id": org_id,
-        "status": status,
         "encrypted": encrypted,
         "wrapped_dek": "test-dek",
     }
+    if status is not None:
+        emp["status"] = status
     if reports_to is not None:
         emp["reports_to"] = reports_to
     env.db.employees.insert_one(emp)
@@ -302,6 +303,43 @@ class TestResolveEmployee:
         status, emp = wec.resolve_employee(env.db, user, "rahul-sharma")
         assert status == "resolved"
         assert emp["_id"] == exact["_id"]
+
+    def test_missing_status_treated_as_active(self, env):
+        user = _seed_user(env)
+        emp = _seed_employee(env, "Legacy Person", status=None)
+        assert "status" not in env.db.employees.docs[0]
+        status, resolved = wec.resolve_employee(env.db, user, "Legacy Person")
+        assert status == "resolved"
+        assert resolved["_id"] == emp["_id"]
+
+        wec.set_context(env.db, user, emp["_id"], "200")
+        assert wec.get_active_employee(env.db, user, "200") == emp["_id"]
+
+    def test_inactive_and_non_active_statuses_excluded(self, env):
+        user = _seed_user(env)
+        _seed_employee(env, "Gone Person", status="inactive")
+        assert wec.resolve_employee(env.db, user, "Gone Person") == ("not_found", None)
+        env.db.employees.clear()
+        _seed_employee(env, "Gone Person", status="suspended")
+        assert wec.resolve_employee(env.db, user, "Gone Person") == ("not_found", None)
+
+    def test_missing_status_still_respects_org_and_scope(self, env):
+        manager = ObjectId()
+        user = _seed_user(env, role="manager", linked_employee_id=manager)
+        in_scope = _seed_employee(env, "Legacy Report", status=None, reports_to=manager)
+        _seed_employee(env, "Legacy Other", status=None, reports_to=ObjectId())
+        _seed_employee(env, "Legacy Foreign", status=None, org_id=_OTHER_ORG)
+
+        status, resolved = wec.resolve_employee(env.db, user, "Legacy Report")
+        assert status == "resolved"
+        assert resolved["_id"] == in_scope["_id"]
+        assert wec.resolve_employee(env.db, user, "Legacy Other") == ("not_found", None)
+        assert wec.resolve_employee(env.db, user, "Legacy Foreign") == ("not_found", None)
+
+        other_org_user = _seed_user(env, role="admin", org_id=_OTHER_ORG, phone="918888888888")
+        status, resolved = wec.resolve_employee(env.db, other_org_user, "Legacy Foreign")
+        assert status == "resolved"
+        assert resolved["org_id"] == _OTHER_ORG
 
     def test_tier2_prefix_tokens_and_ambiguity(self, env):
         user = _seed_user(env)
